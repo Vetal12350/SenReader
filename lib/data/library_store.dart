@@ -572,8 +572,30 @@ class LibraryStore extends ChangeNotifier {
               book.entries.length > 8 ||
               book.entries.entries.any((e) => e.key.isEmpty ||
                 e.value.id.isEmpty || e.value.source != e.key)) continue;
+          // A stale copy of a bookmark this device merged into another book:
+          // keep the merge, never resurrect the duplicate.
+          if (!_books.containsKey(remote.key) && _books.values.any((other) =>
+              book.entries.entries.every((e) => other.entries[e.key]?.id == e.value.id))) {
+            continue;
+          }
           final localVisit = _books[remote.key]?.lastReading;
           var readingMerged = false;
+          // Sources are never removed from a book, so a local source the remote
+          // copy lacks came from a merge here: keep it with its own history.
+          final local = _books[remote.key];
+          for (final source in local?.entries.keys.where(
+              (s) => !book.entries.containsKey(s)).toList() ?? const <String>[]) {
+            readingMerged = true;
+            book.entries[source] = local!.entries[source]!;
+            bool own(String key) => key.startsWith('$source|');
+            book.readChapterKeys.addAll(local.readChapterKeys.where(own));
+            book.seenChapterKeys.addAll(local.seenChapterKeys.where(own));
+            if (local.initializedSources.contains(source)) book.initializedSources.add(source);
+            final seen = local.sourceSeenChapterKeys[source];
+            if (seen != null) book.sourceSeenChapterKeys[source] = seen;
+            book.sourceChapterDates.addEntries(local.sourceChapterDates.entries.where((e) => own(e.key)));
+            book._chapterPageIndexes.addEntries(local._chapterPageIndexes.entries.where((e) => own(e.key)));
+          }
           if (localVisit != null && localVisit.at > (book.lastReading?.at ?? 0) &&
               book.entries[localVisit.source]?.id == localVisit.titleId) {
             readingMerged = true;
@@ -706,6 +728,7 @@ class LibraryStore extends ChangeNotifier {
         ..lastReading = other.lastReading
         ..lastMarkedChapter = other.lastMarkedChapter;
     }
+    target.lastReading ??= other.lastReading; // keep its «Читаемое сейчас» card
     if (const {'viewed', 'planned'}.contains(target.status)) target.status = other.status;
     target.favorite = target.favorite || other.favorite;
     _books.remove(normalizedTitle(absorb.title));

@@ -22,8 +22,8 @@
 **Осталось:**
 1. Проверить бету на устройстве: в logcat `stage=cadence`, нет повторных `page_404`, запуски короче прежних
    ~6 мин с `partial_timeout`, уведомления приходят. Потом PR в `main` — только после «да» владельца.
-2. Локальная сборка на ПК владельца: Flutter 3.47.9 и Android SDK из `C:\Users\nopar\.cache\senreader-sdk`,
-   ключ `C:\Users\nopar\SenReaderKeys\senreader-upload.p12`, пароли владелец сам кладёт в
+2. Локальная сборка на ПК владельца: Flutter 3.47.9 и Android SDK из локального кеша SDK владельца,
+   ключ подписи владельца (хранится вне репозитория), пароли владелец сам кладёт в
    `android\key.properties`; Firebase-флаги — из `gh variable get SENREADER_*`, не выводя значения.
 
 **Риски и незавершённое:**

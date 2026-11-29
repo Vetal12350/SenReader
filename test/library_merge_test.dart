@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:senreader/core/models.dart';
+import 'package:senreader/core/title_matching.dart';
 import 'package:senreader/data/library_store.dart';
 
 /// One work saved twice under different source titles (device: «Охотник SSS-уровня»
@@ -44,6 +45,28 @@ void main() {
     expect(book.lastChapterId, 'r159');
     expect(book.favorite, isTrue);
     expect(book.status, 'reading');
+  });
+
+  test('a stale cloud copy from another device does not undo a merge', () async {
+    final library = LibraryStore();
+    await library.load();
+    await library.setStatus(senkuro, 'reading', preferredSource: 'senkuro');
+    await library.markRead(senkuro, c158, 'senkuro');
+    await library.setStatus(readmanga, 'reading', preferredSource: 'readmanga');
+    // What another device still holds: the pre-merge ReadManga-only book and
+    // the separate Senkuro book, edited there after this device merged.
+    final staleTarget = library.get(readmanga)!.toJson();
+    final staleAbsorbed = library.get(senkuro)!.toJson();
+    expect(await library.mergeBooks(keep: readmanga, absorb: senkuro), isTrue);
+    final later = DateTime.now().microsecondsSinceEpoch + 1000000;
+    await library.mergeCloudRecords({
+      normalizedTitle(readmanga.title): {'editedAt': later, 'deleted': false, 'book': staleTarget},
+      normalizedTitle(senkuro.title): {'editedAt': later, 'deleted': false, 'book': staleAbsorbed},
+    });
+    expect(library.items, hasLength(1), reason: 'absorbed book must not come back');
+    final book = library.items.single;
+    expect(book.entries.keys, containsAll(['senkuro', 'readmanga']));
+    expect(library.isChapterRead(book.toUnified(), c158, 'senkuro'), isTrue);
   });
 
   test('books sharing a source are not merged', () async {
