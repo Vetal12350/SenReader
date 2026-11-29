@@ -3,6 +3,8 @@ import 'chapter_scan_trace.dart';
 import '../core/source.dart';
 import 'senkuro_request_gate.dart';
 import 'chapter_scan_queue.dart';
+import 'unavailable_chapters.dart';
+import 'release_cadence.dart';
 import 'local_source_gate.dart';
 import '../core/chapter_identity.dart';
 import '../core/models.dart';
@@ -51,8 +53,14 @@ class ChapterChecker {
     this.afterInboxCommit, this.elapsed, this.afterPair,
     this.onProgress, this.onDiscovery,
     this.sourceSlice = const Duration(seconds: 45),
-    this.systemNotificationsEnabled = false});
+    this.systemNotificationsEnabled = false, UnavailableChapters? unavailable,
+    this.cadence = const ReleaseCadence()})
+      : unavailable = unavailable ?? UnavailableChapters();
+  /// Next automatic check of a title from its release rhythm.
+  final ReleaseCadence cadence;
   final bool systemNotificationsEnabled;
+  /// Backoff for chapters the source lists but does not serve (404 etc.).
+  final UnavailableChapters unavailable;
   final Duration sourceSlice;
   final Duration Function()? elapsed;
   final Future<void> Function()? afterPair;
@@ -276,6 +284,8 @@ class ChapterChecker {
             continue;
           }
           final knownKeys = <String>{};
+          final pair = UnavailableChapters.pairKey(saved.key, sourceKey, entry.id);
+          final paused = await unavailable.blocked(scanProfile, pair);
           for (final chapter in chapters.entries) {
             current = library.get(book);
             if (current == null) break;
@@ -289,6 +299,11 @@ class ChapterChecker {
               note('read');
             } else if (seenId || _seenAtSource(current, sourceKey, chapter.key)) {
               note('seen');
+            } else if (paused.contains(chapter.key)) {
+              // Listed but not served on a recent check: no request until
+              // its backoff expires. Stays unseen, so it is found later.
+              note('unavailable_paused');
+              continue;
             } else {
               try {
                 final pages = await ChapterScanTrace.stage('source_pages',
@@ -301,11 +316,21 @@ class ChapterChecker {
                   note('pages_unavailable');
                   warnings.add(saved.title + ': страницы главы пока недоступны');
                   if (failureReason.isEmpty) failureReason = 'pages_unavailable';
+                  // Listed without pages (e.g. Senkuro): same backoff as a 404.
+                  await unavailable.recordMiss(scanProfile, pair, chapter.key);
                   continue;
                 }
                 // Keep each verified release if the worker later runs out of time.
                 await checkpoint(book, sourceKey, chapter.value, chapter.key);
+                await unavailable.clear(scanProfile, pair, chapter.key);
               } catch (error) {
+                if (UnavailableChapters.isPersistent(error)) {
+                  // Not a source failure: the site lists a chapter it does not
+                  // serve. Pause re-checks instead of retrying every run.
+                  note('unavailable');
+                  await unavailable.recordMiss(scanProfile, pair, chapter.key);
+                  continue;
+                }
                 failed(error);
                 warnings.add(saved.title + ': глава временно недоступна');
                 continue;
@@ -346,6 +371,16 @@ class ChapterChecker {
         skippedSources: skippedSources, chapterDecisions: decisions, reason: library.profileId != scanProfile
             ? 'profile_changed' : failureReason);
   }
+  /// Source-backed publication dates of a saved title's chapters.
+  List<DateTime> _releaseDates(String bookKey, String source) {
+    final saved = library.items.where((b) => b.key == bookKey).firstOrNull;
+    if (saved == null) return const [];
+    final prefix = '$source|';
+    return [for (final entry in saved.sourceChapterDates.entries)
+      if (entry.key.startsWith(prefix) && entry.value > 0)
+        DateTime.fromMillisecondsSinceEpoch(entry.value)];
+  }
+
   /// A hanging request is not awaited while a reader is open: poll the
   /// (cheap, cached) stop signal and abandon the pair with a timeout. The
   /// abandoned future keeps running in its permanently expired zone.
@@ -418,7 +453,7 @@ class ChapterChecker {
         final slice = remaining < sourceSlice ? remaining : sourceSlice;
         final pairWatch = Stopwatch()..start();
         final child = ChapterChecker(repository: repository, library: library,
-          systemNotificationsEnabled: systemNotificationsEnabled,
+          systemNotificationsEnabled: systemNotificationsEnabled, unavailable: unavailable,
           afterInboxCommit: afterInboxCommit, onDiscovery: (discovery) async {
             if (!pairOpen) return;
             found[(normalizedTitle(discovery.book.title), discovery.canonicalKey)] = discovery;
@@ -465,8 +500,19 @@ class ChapterChecker {
         for (final entry in report.chapterDecisions.entries) {
           decisions.update(entry.key, (n) => n + entry.value, ifAbsent: () => entry.value);
         }
+        final finishedAt = DateTime.now();
+        Duration? successDelay;
+        if (success) {
+          successDelay = cadence.nextDelay(
+            _releaseDates(lease.job.book, source), finishedAt);
+          if (successDelay > cadence.baseDelay) {
+            decisions.update('cadence_paused', (n) => n + 1, ifAbsent: () => 1);
+          }
+          ChapterScanTrace.current?.event('cadence', '${successDelay.inMinutes}m');
+        }
         await ChapterScanTrace.stage('queue_finish', () => queue.finish(
-          profile, lease, DateTime.now().millisecondsSinceEpoch, success: success));
+          profile, lease, finishedAt.millisecondsSinceEpoch,
+          success: success, successDelay: successDelay));
         remainingJobs.remove(lease.job.key);
         await progress();
         await afterPair?.call();

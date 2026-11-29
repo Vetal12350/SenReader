@@ -29,6 +29,10 @@ class ReadingVisit {
   }
 }
 
+/// A new reader visit or a newer known chapter changes the key: card returns.
+String continueHideKey(SavedBook book) =>
+    '${book.lastReading?.at ?? 0}|${book.latestKnownChapterId}';
+
 class SavedBook {
   SavedBook({
     required this.title, required this.entries, this.lastChapter = '',
@@ -45,6 +49,7 @@ class SavedBook {
     this.lastMarkedChapter = '',
     this.latestKnownChapterId = '',
     this.latestKnownSource = '',
+    this.continueHiddenAt = '',
     String preferredSource = '',
     int readHistoryVersion = 2,
   })  : readChapterKeys = readChapterKeys ?? <String>{},
@@ -93,6 +98,8 @@ class SavedBook {
   /// Last confirmed chapter of this source, not inferred from user progress.
   String latestKnownChapterId;
   String latestKnownSource;
+  /// Hidden from «Читаемое сейчас» for this visit time + newest chapter id.
+  String continueHiddenAt;
   String lastSource;
   String preferredSource;
   String status; // viewed, planned, reading, completed, dropped
@@ -171,6 +178,7 @@ class SavedBook {
     'lastMarkedChapter': lastMarkedChapter,
     'latestKnownChapterId': latestKnownChapterId,
     'latestKnownSource': latestKnownSource,
+    'continueHiddenAt': continueHiddenAt,
     'favorite': favorite,
     'syncEditedAt': syncEditedAt,
     'preferredSource': preferredSource,
@@ -207,6 +215,7 @@ class SavedBook {
       lastMarkedChapter: json['lastMarkedChapter'] as String? ?? '',
       latestKnownChapterId: json['latestKnownChapterId'] as String? ?? '',
       latestKnownSource: json['latestKnownSource'] as String? ?? '',
+      continueHiddenAt: json['continueHiddenAt'] as String? ?? '',
       lastSource: json['lastSource'] as String? ?? '',
       preferredSource: json['preferredSource'] as String? ?? '',
       readHistoryVersion: (json['readHistoryVersion'] as num?)?.toInt() ?? 1,
@@ -563,8 +572,30 @@ class LibraryStore extends ChangeNotifier {
               book.entries.length > 8 ||
               book.entries.entries.any((e) => e.key.isEmpty ||
                 e.value.id.isEmpty || e.value.source != e.key)) continue;
+          // A stale copy of a bookmark this device merged into another book:
+          // keep the merge, never resurrect the duplicate.
+          if (!_books.containsKey(remote.key) && _books.values.any((other) =>
+              book.entries.entries.every((e) => other.entries[e.key]?.id == e.value.id))) {
+            continue;
+          }
           final localVisit = _books[remote.key]?.lastReading;
           var readingMerged = false;
+          // Sources are never removed from a book, so a local source the remote
+          // copy lacks came from a merge here: keep it with its own history.
+          final local = _books[remote.key];
+          for (final source in local?.entries.keys.where(
+              (s) => !book.entries.containsKey(s)).toList() ?? const <String>[]) {
+            readingMerged = true;
+            book.entries[source] = local!.entries[source]!;
+            bool own(String key) => key.startsWith('$source|');
+            book.readChapterKeys.addAll(local.readChapterKeys.where(own));
+            book.seenChapterKeys.addAll(local.seenChapterKeys.where(own));
+            if (local.initializedSources.contains(source)) book.initializedSources.add(source);
+            final seen = local.sourceSeenChapterKeys[source];
+            if (seen != null) book.sourceSeenChapterKeys[source] = seen;
+            book.sourceChapterDates.addEntries(local.sourceChapterDates.entries.where((e) => own(e.key)));
+            book._chapterPageIndexes.addEntries(local._chapterPageIndexes.entries.where((e) => own(e.key)));
+          }
           if (localVisit != null && localVisit.at > (book.lastReading?.at ?? 0) &&
               book.entries[localVisit.source]?.id == localVisit.titleId) {
             readingMerged = true;
@@ -666,6 +697,45 @@ class LibraryStore extends ChangeNotifier {
     _books.remove(normalizedTitle(book.title));
     await _save();
   }
+
+  /// User-confirmed merge of one work saved twice under different source
+  /// titles. Read history stays source-scoped (never crosses translations);
+  /// the more recent reading position wins. Refused when sources overlap.
+  Future<bool> mergeBooks({required UnifiedManga keep, required UnifiedManga absorb}) async {
+    await _reload();
+    final target = _books[normalizedTitle(keep.title)];
+    final other = _books[normalizedTitle(absorb.title)];
+    if (target == null || other == null || identical(target, other) ||
+        other.entries.keys.any(target.entries.containsKey)) {
+      return false;
+    }
+    target.entries.addAll(other.entries);
+    target.readChapterKeys.addAll(other.readChapterKeys);
+    target.seenChapterKeys.addAll(other.seenChapterKeys);
+    target.initializedSources.addAll(other.initializedSources);
+    target.sourceSeenChapterKeys.addAll(other.sourceSeenChapterKeys);
+    target.sourceChapterDates.addAll(other.sourceChapterDates);
+    target._chapterPageIndexes.addAll(other._chapterPageIndexes);
+    if (other.lastUpdatedAt > target.lastUpdatedAt) {
+      target
+        ..lastChapter = other.lastChapter
+        ..lastChapterId = other.lastChapterId
+        ..lastSource = other.lastSource
+        ..preferredSource = other.preferredSource
+        ..lastPageIndex = other.lastPageIndex
+        ..lastPageCount = other.lastPageCount
+        ..lastUpdatedAt = other.lastUpdatedAt
+        ..lastReading = other.lastReading
+        ..lastMarkedChapter = other.lastMarkedChapter;
+    }
+    target.lastReading ??= other.lastReading; // keep its «Читаемое сейчас» card
+    if (const {'viewed', 'planned'}.contains(target.status)) target.status = other.status;
+    target.favorite = target.favorite || other.favorite;
+    _books.remove(normalizedTitle(absorb.title));
+    await _save();
+    notifyListeners();
+    return true;
+  }
   /// Commit a successful scan before surfacing its discoveries. A failing
   /// source never marks its baseline or clears previously seen chapters.
   Future<void> recordChapterScan(String bookKey, String source,
@@ -700,6 +770,16 @@ class LibraryStore extends ChangeNotifier {
     item.latestKnownChapterId = newest.id;
     item.latestKnownSource = source;
     await _save(expectedProfile: expectedProfile);
+  }
+
+  /// Display-only: progress, read markers and status stay untouched.
+  Future<void> hideFromContinue(UnifiedManga book) async {
+    await _reload();
+    final item = get(book);
+    if (item == null || item.lastReading == null) return;
+    item.continueHiddenAt = continueHideKey(item);
+    await _save();
+    notifyListeners();
   }
 
   bool isChapterRead(UnifiedManga book, Chapter chapter, String source) {

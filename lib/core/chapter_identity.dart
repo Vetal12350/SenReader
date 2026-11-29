@@ -42,7 +42,8 @@ int? compareChapterChronology(Chapter a, Chapter b) {
   }
   final ap = first.substring(1).split(':c');
   final bp = second.substring(1).split(':c');
-  final volume = decimal(ap.first, bp.first);
+  // Volume 0 means "not assigned yet" (fresh chapters), not "before volume 1".
+  final volume = ap.first == '0' || bp.first == '0' ? 0 : decimal(ap.first, bp.first);
   return volume != 0 ? volume : decimal(ap.last, bp.last);
 }
 
