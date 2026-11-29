@@ -777,6 +777,12 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             final item = saved[index];
             return SizedBox(width: 258, child: InkWell(
               onTap: () => _resume(item, _newChapters[item.key]),
+              onLongPress: () async {
+                await widget.library.hideFromContinue(item.toUnified());
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(
+                  'Убрано из «Читаемое сейчас». Вернётся, когда выйдет новая глава')));
+              },
               borderRadius: BorderRadius.circular(14),
               child: Container(
                 padding: const EdgeInsets.all(10),

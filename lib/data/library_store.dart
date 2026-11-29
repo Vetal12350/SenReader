@@ -29,6 +29,10 @@ class ReadingVisit {
   }
 }
 
+/// A new reader visit or a newer known chapter changes the key: card returns.
+String continueHideKey(SavedBook book) =>
+    '${book.lastReading?.at ?? 0}|${book.latestKnownChapterId}';
+
 class SavedBook {
   SavedBook({
     required this.title, required this.entries, this.lastChapter = '',
@@ -45,6 +49,7 @@ class SavedBook {
     this.lastMarkedChapter = '',
     this.latestKnownChapterId = '',
     this.latestKnownSource = '',
+    this.continueHiddenAt = '',
     String preferredSource = '',
     int readHistoryVersion = 2,
   })  : readChapterKeys = readChapterKeys ?? <String>{},
@@ -93,6 +98,8 @@ class SavedBook {
   /// Last confirmed chapter of this source, not inferred from user progress.
   String latestKnownChapterId;
   String latestKnownSource;
+  /// Hidden from «Читаемое сейчас» for this visit time + newest chapter id.
+  String continueHiddenAt;
   String lastSource;
   String preferredSource;
   String status; // viewed, planned, reading, completed, dropped
@@ -171,6 +178,7 @@ class SavedBook {
     'lastMarkedChapter': lastMarkedChapter,
     'latestKnownChapterId': latestKnownChapterId,
     'latestKnownSource': latestKnownSource,
+    'continueHiddenAt': continueHiddenAt,
     'favorite': favorite,
     'syncEditedAt': syncEditedAt,
     'preferredSource': preferredSource,
@@ -207,6 +215,7 @@ class SavedBook {
       lastMarkedChapter: json['lastMarkedChapter'] as String? ?? '',
       latestKnownChapterId: json['latestKnownChapterId'] as String? ?? '',
       latestKnownSource: json['latestKnownSource'] as String? ?? '',
+      continueHiddenAt: json['continueHiddenAt'] as String? ?? '',
       lastSource: json['lastSource'] as String? ?? '',
       preferredSource: json['preferredSource'] as String? ?? '',
       readHistoryVersion: (json['readHistoryVersion'] as num?)?.toInt() ?? 1,
@@ -700,6 +709,16 @@ class LibraryStore extends ChangeNotifier {
     item.latestKnownChapterId = newest.id;
     item.latestKnownSource = source;
     await _save(expectedProfile: expectedProfile);
+  }
+
+  /// Display-only: progress, read markers and status stay untouched.
+  Future<void> hideFromContinue(UnifiedManga book) async {
+    await _reload();
+    final item = get(book);
+    if (item == null || item.lastReading == null) return;
+    item.continueHiddenAt = continueHideKey(item);
+    await _save();
+    notifyListeners();
   }
 
   bool isChapterRead(UnifiedManga book, Chapter chapter, String source) {

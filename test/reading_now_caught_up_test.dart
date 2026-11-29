@@ -48,9 +48,31 @@ void main() {
     expect(recentReadingBooks(library.items).single.lastChapterId, '129');
   });
 
+  test('newest chapter without a volume yet: read title leaves', () async {
+    // Senkuro omits the volume on fresh chapters while older ones carry it.
+    const v5 = Chapter(id: '129', name: 'Глава 129 (т. 5)');
+    final library = await readTo(c130, [v5, c130]);
+    expect(recentReadingBooks(library.items), isEmpty);
+  });
+
   test('unknown latest chapter keeps the title visible', () async {
     final library = await readTo(c129, const []);
     expect(recentReadingBooks(library.items), hasLength(1));
+  });
+
+  test('long-press hide: gone until a new chapter, data kept', () async {
+    final library = await readTo(c128, [c128, c129]);
+    await library.hideFromContinue(book);
+    final reopened = LibraryStore();
+    await reopened.load();
+    expect(recentReadingBooks(reopened.items), isEmpty);
+    final saved = reopened.get(book)!;
+    expect(saved.lastReading!.chapterId, '128');
+    expect(saved.lastPageIndex, 132);
+    expect(saved.status, 'reading');
+    expect(reopened.isChapterRead(book, c128, 'senkuro'), isTrue);
+    await reopened.recordLatestChapter(book, 'senkuro', [c128, c129, c130]);
+    expect(recentReadingBooks(reopened.items).single.lastChapterId, '128');
   });
 
   test('hiding is display-only: progress and read markers are untouched', () async {

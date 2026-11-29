@@ -125,6 +125,8 @@ List<SavedBook> recentReadingBooks(Iterable<SavedBook> books) {
         book.entries[visit.source]?.id != visit.titleId ||
         book.preferredSource != visit.source) continue;
     if (_caughtUp(book, visit)) continue;
+    if (book.continueHiddenAt.isNotEmpty &&
+        book.continueHiddenAt == continueHideKey(book)) continue;
     final snapshot = SavedBook.fromJson(book.toJson()
       ..addAll({'lastChapter': visit.chapterName, 'lastChapterId': visit.chapterId,
         'lastSource': visit.source, 'lastPageIndex': visit.pageIndex,
