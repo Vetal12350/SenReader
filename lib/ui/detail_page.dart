@@ -4,6 +4,7 @@ import '../core/models.dart';
 import '../core/chapter_identity.dart';
 import '../data/catalog_repository.dart';
 import '../data/library_store.dart';
+import '../core/title_matching.dart';
 import '../core/title_metadata.dart';
 import '../data/similar_titles.dart';
 import '../data/chapter_alert_controller.dart';
@@ -90,6 +91,43 @@ class _DetailPageState extends State<DetailPage> {
   @override void dispose() {
     _recoveryTimer?.cancel();
     super.dispose();
+  }
+
+  /// One work saved twice under different source titles: pick the duplicate,
+  /// confirm, and keep this page's book with both sources.
+  Future<void> _mergeDuplicate(BuildContext context, UnifiedManga book) async {
+    final own = widget.library.get(book)?.entries.keys.toSet() ?? const <String>{};
+    final candidates = widget.library.items.where((other) =>
+        other.key != normalizedTitle(book.title) && other.status != 'viewed' &&
+        !other.entries.keys.any(own.contains)).toList()
+      ..sort((a, b) => a.title.compareTo(b.title));
+    String sources(Iterable<String> keys) => keys.map((s) =>
+        s == 'senkuro' ? 'Senkuro' : s == 'readmanga' ? 'ReadManga' : s).join(', ');
+    final picked = await showDialog<SavedBook>(context: context, builder: (context) =>
+      SimpleDialog(title: const Text('С какой закладкой объединить?'), children: [
+        if (candidates.isEmpty) const Padding(padding: EdgeInsets.all(24),
+          child: Text('Нет закладок из других источников.')),
+        for (final other in candidates) SimpleDialogOption(
+          onPressed: () => Navigator.pop(context, other),
+          child: Text('${other.title} · ${sources(other.entries.keys)}')),
+      ]));
+    if (picked == null || !context.mounted) return;
+    final confirmed = await showDialog<bool>(context: context, builder: (context) =>
+      AlertDialog(
+        title: const Text('Объединить закладки?'),
+        content: Text('«${picked.title}» станет частью «${book.title}». '
+          'Отметки о прочтении каждого источника сохранятся, позиция чтения — самая свежая. '
+          'Отменить объединение нельзя.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Объединить')),
+        ]));
+    if (confirmed != true || !context.mounted) return;
+    final merged = await widget.library.mergeBooks(keep: book, absorb: picked.toUnified());
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(merged
+        ? 'Закладки объединены' : 'Не удалось объединить: источники совпадают')));
+    if (merged) await _load();
   }
 
   Future<void> _load() async {
@@ -405,6 +443,10 @@ class _DetailPageState extends State<DetailPage> {
                     await widget.library.remove(book);
                     return;
                   }
+                  if (value == 'merge') {
+                    await _mergeDuplicate(context, book);
+                    return;
+                  }
                   final wasSaved = widget.library.has(book);
                   await widget.library.setStatus(book, value, preferredSource: selected);
                   if (!wasSaved && context.mounted) await offerChapterAlerts(context, alerts);
@@ -415,6 +457,9 @@ class _DetailPageState extends State<DetailPage> {
                   const PopupMenuItem(value: 'completed', child: Text('Прочитано')),
                   const PopupMenuItem(value: 'dropped', child: Text('Заброшено')),
                   const PopupMenuItem(value: 'viewed', child: Text('Открыто')),
+                  if (widget.library.has(book))
+                    const PopupMenuItem(value: 'merge',
+                      child: Text('Объединить с дублем…')),
                   if (widget.library.has(book))
                     const PopupMenuItem(value: 'remove',
                       child: Text('Убрать из библиотеки')),

@@ -675,6 +675,44 @@ class LibraryStore extends ChangeNotifier {
     _books.remove(normalizedTitle(book.title));
     await _save();
   }
+
+  /// User-confirmed merge of one work saved twice under different source
+  /// titles. Read history stays source-scoped (never crosses translations);
+  /// the more recent reading position wins. Refused when sources overlap.
+  Future<bool> mergeBooks({required UnifiedManga keep, required UnifiedManga absorb}) async {
+    await _reload();
+    final target = _books[normalizedTitle(keep.title)];
+    final other = _books[normalizedTitle(absorb.title)];
+    if (target == null || other == null || identical(target, other) ||
+        other.entries.keys.any(target.entries.containsKey)) {
+      return false;
+    }
+    target.entries.addAll(other.entries);
+    target.readChapterKeys.addAll(other.readChapterKeys);
+    target.seenChapterKeys.addAll(other.seenChapterKeys);
+    target.initializedSources.addAll(other.initializedSources);
+    target.sourceSeenChapterKeys.addAll(other.sourceSeenChapterKeys);
+    target.sourceChapterDates.addAll(other.sourceChapterDates);
+    target._chapterPageIndexes.addAll(other._chapterPageIndexes);
+    if (other.lastUpdatedAt > target.lastUpdatedAt) {
+      target
+        ..lastChapter = other.lastChapter
+        ..lastChapterId = other.lastChapterId
+        ..lastSource = other.lastSource
+        ..preferredSource = other.preferredSource
+        ..lastPageIndex = other.lastPageIndex
+        ..lastPageCount = other.lastPageCount
+        ..lastUpdatedAt = other.lastUpdatedAt
+        ..lastReading = other.lastReading
+        ..lastMarkedChapter = other.lastMarkedChapter;
+    }
+    if (const {'viewed', 'planned'}.contains(target.status)) target.status = other.status;
+    target.favorite = target.favorite || other.favorite;
+    _books.remove(normalizedTitle(absorb.title));
+    await _save();
+    notifyListeners();
+    return true;
+  }
   /// Commit a successful scan before surfacing its discoveries. A failing
   /// source never marks its baseline or clears previously seen chapters.
   Future<void> recordChapterScan(String bookKey, String source,
