@@ -1107,11 +1107,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (_fullScreen) unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     _saveTimer?.cancel();
     unawaited(_flushPosition());
-    // Optional: drop downloaded chapters once read, after the last auto-mark.
+    // Optional: drop downloaded chapters read in this session, after the
+    // last auto-mark. Other read downloads (kept on purpose) stay.
     final library = widget.library, book = widget.book, source = widget.sourceKey;
     final manga = _mangaId;
+    final shown = {for (final segment in _segments) segment.chapter.id};
     unawaited(_autoMarkChain.then((_) => ChapterDownloads.instance.deleteRead(
-      source, manga, (chapter) => library.isChapterRead(book, chapter, source))));
+      source, manga, (chapter) => shown.contains(chapter.id) &&
+        library.isChapterRead(book, chapter, source))));
     _visiblePage.dispose();
     ReaderActivity.leave();
     _readerImageBudget.leave();

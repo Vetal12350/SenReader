@@ -11,6 +11,7 @@ import 'package:senreader/data/library_store.dart';
 import 'package:senreader/ui/detail_page.dart';
 import 'package:senreader/ui/reader_page.dart';
 import 'package:senreader/data/page_disk_cache.dart';
+import 'package:senreader/data/reader_activity.dart';
 import 'package:senreader/ui/cached_page_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -107,7 +108,8 @@ void main() {
     expect(await downloads.localPages('senkuro', 'manga', 'c1'), isNull);
     expect(downloads.status('senkuro', 'manga', 'c2'), isNull);
     expect(everything.asked, ['c1'], reason: 'no hammering after a failure');
-    expect(downloads.lastError, contains('Глава 1'));
+    expect(downloads.errorFor('senkuro', 'manga'), contains('Глава 1'));
+    expect(downloads.errorFor('senkuro', 'other'), isNull, reason: 'shown on its title only');
 
     // Resume after a restart: only the missing page is fetched again.
     final fetched = <String>[];
@@ -155,6 +157,18 @@ void main() {
     await stopped.idle();
     expect(offline.asked.toSet(), {'c1'});
     expect(stopped.lastError, isNotNull);
+  });
+
+  test('the queue waits while a reader is open', () async {
+    final downloads = store();
+    ReaderActivity.open.value = 1;
+    addTearDown(() => ReaderActivity.open.value = 0);
+    downloads.enqueue(everything, 'manga', [c1]);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(everything.asked, isEmpty);
+    ReaderActivity.open.value = 0;
+    await downloads.idle();
+    expect(downloads.status('senkuro', 'manga', 'c1'), DownloadStatus.complete);
   });
 
   test('delete removes files; cache pruning never touches downloads', () async {
@@ -237,6 +251,7 @@ void main() {
 
   test('sizes read in Russian units', () {
     expect(ChapterDownloads.formatBytes(0), '0 МБ');
+    expect(ChapterDownloads.formatBytes(2048), '0,1 МБ');
     expect(ChapterDownloads.formatBytes(5 * 1024 * 1024 + 300 * 1024), '5,3 МБ');
     expect(ChapterDownloads.formatBytes(3 * 1024 * 1024 * 1024 ~/ 2), '1,5 ГБ');
   });

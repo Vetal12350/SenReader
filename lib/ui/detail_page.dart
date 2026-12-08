@@ -156,8 +156,6 @@ class _DetailPageState extends State<DetailPage> {
       _automaticRetries = 0;
       _loadedDetailSource = sourceKey;
       setState(() { loading = false; detail = next; _offline = false; });
-      unawaited(_downloads.deleteRead(sourceKey, book.entries[sourceKey]!.id,
-        (chapter) => widget.library.isChapterRead(book, chapter, sourceKey)));
       // Preserve source-backed score on previously saved cards. Serialize
       // these metadata writes so they cannot overwrite reading progress.
       unawaited(() async {
@@ -201,6 +199,8 @@ class _DetailPageState extends State<DetailPage> {
             loading = false;
             error = null;
             _offline = true;
+            // Keeps the list on screen while an automatic retry runs.
+            _loadedDetailSource = sourceKey;
             detail = MangaDetail(entry: entry, chapters: offline);
           });
           return;
@@ -340,8 +340,19 @@ class _DetailPageState extends State<DetailPage> {
           }
         }
       }
+      // Offline the resume chapter may not be downloaded: offer the first
+      // unread downloaded one as «Читать», never as «Продолжить».
+      final offlineMiss = _offline && target == null;
+      if (offlineMiss) {
+        for (final chapter in detail!.chapters.reversed) {
+          if (!widget.library.isChapterRead(book, chapter, selected)) {
+            target = chapter;
+            break;
+          }
+        }
+      }
       target ??= _startChapter();
-      final isResume = saved != null && saved.lastChapter.isNotEmpty &&
+      final isResume = !offlineMiss && saved != null && saved.lastChapter.isNotEmpty &&
           saved.lastSource == selected;
       final chapterNumber = target == null ? null
           : RegExp(r'Глава\s+([^\s:(]+)').firstMatch(target.name)?.group(1);
@@ -427,8 +438,8 @@ class _DetailPageState extends State<DetailPage> {
         color: Theme.of(context).colorScheme.onSurfaceVariant);
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (_offline) Text('Нет связи с источником: показаны скачанные главы.', style: muted),
-        if (_downloads.lastError != null)
-          Text(_downloads.lastError!, style: TextStyle(fontSize: 12,
+        if (_downloads.errorFor(selected, _mangaId) != null)
+          Text(_downloads.errorFor(selected, _mangaId)!, style: TextStyle(fontSize: 12,
             color: Theme.of(context).colorScheme.error)),
         Row(children: [
           Expanded(child: Text(saved == 0 ? 'Скачанных глав нет'
@@ -439,8 +450,13 @@ class _DetailPageState extends State<DetailPage> {
             icon: const Icon(Icons.download_for_offline_outlined),
             onSelected: (value) async {
               final ahead = _unreadAhead();
+              if (ahead.isEmpty && value != 'delete') {
+                ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+                  content: Text('Все непрочитанные главы уже скачаны')));
+                return;
+              }
               if (value == 'next') _download(ahead.take(10).toList());
-              if (value == 'all' && ahead.isNotEmpty && await _confirm(
+              if (value == 'all' && await _confirm(
                   'Скачать ${ahead.length} глав?',
                   'Главы займут место на устройстве. '
                   'Скачивание идёт, пока приложение открыто.', 'Скачать')) {

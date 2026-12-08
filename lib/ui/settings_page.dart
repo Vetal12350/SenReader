@@ -256,8 +256,8 @@ class _SettingsPageState extends State<SettingsPage> {
               SwitchListTile(contentPadding: EdgeInsets.zero,
                 key: const Key('downloads-delete-read'),
                 title: const Text('Удалять главу после прочтения'),
-                subtitle: const Text('Прочитанная скачанная глава удаляется при выходе из ридера '
-                  'или при открытии тайтла. Выключено по умолчанию.'),
+                subtitle: const Text('Скачанная глава удаляется при выходе из ридера, '
+                  'если она отмечена прочитанной. Выключено по умолчанию.'),
                 value: downloads.autoDeleteRead,
                 onChanged: downloads.setAutoDeleteRead),
               if (downloads.totalBytes > 0) OutlinedButton.icon(

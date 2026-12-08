@@ -75,8 +75,11 @@ class ChapterDownloads extends ChangeNotifier {
   Future<void>? _loading, _worker;
   String? _dir;
   bool _autoDeleteRead = false;
-  /// Why the last download run stopped early, for the title page.
+  /// Why the last download run stopped early, shown on that title's page.
   String? lastError;
+  (String, String)? _errorTitle;
+  String? errorFor(String source, String manga) =>
+      _errorTitle == (source, manga) ? lastError : null;
 
   /// `<app data>/files`: not the cache directory Android may clear.
   static Future<String> _defaultRoot() async =>
@@ -93,7 +96,7 @@ class ChapterDownloads extends ChangeNotifier {
   static String formatBytes(int bytes) {
     final mb = bytes / (1024 * 1024);
     final text = mb >= 1024 ? '${(mb / 1024).toStringAsFixed(1)} ГБ'
-        : mb == 0 ? '0 МБ' : '${mb.toStringAsFixed(1)} МБ';
+        : bytes == 0 ? '0 МБ' : '${(mb < 0.1 ? 0.1 : mb).toStringAsFixed(1)} МБ';
     return text.replaceAll('.', ',');
   }
 
@@ -173,7 +176,7 @@ class ChapterDownloads extends ChangeNotifier {
       _active[key] = DownloadStatus.queued;
       _pending.add((source, manga, chapter));
     }
-    lastError = null;
+    if (_errorTitle == (source.key, manga)) lastError = null;
     notifyListeners();
     _worker ??= _run();
   }
@@ -185,6 +188,12 @@ class ChapterDownloads extends ChangeNotifier {
     try {
       await ready();
       while (_pending.isNotEmpty) {
+        // Page lists are fetched and parsed on the UI isolate: wait while
+        // someone reads (shared main thread, see ReaderActivity).
+        while (ReaderActivity.isOpen && _pending.isNotEmpty) {
+          await Future<void>.delayed(const Duration(seconds: 5));
+        }
+        if (_pending.isEmpty) break;
         final (source, manga, chapter) = _pending.removeAt(0);
         final key = _key(source.key, manga, chapter.id);
         _active[key] = DownloadStatus.downloading;
@@ -202,6 +211,7 @@ class ChapterDownloads extends ChangeNotifier {
         }
         if (failure != null) {
           lastError = 'Скачивание остановлено: $failure';
+          _errorTitle = (source.key, manga);
           for (final (s, m, c) in _pending) { _active.remove(_key(s.key, m, c.id)); }
           _pending.clear();
         }
@@ -241,7 +251,7 @@ class ChapterDownloads extends ChangeNotifier {
     final jobs = [for (var i = 0; i < pages.length; i++)
       <String, Object>{'url': pages[i].url, 'name': _pageName(i),
         'headers': Map<String, String>.from(pages[i].headers)}];
-    // Downloads run off the UI isolate; gentler while someone is reading.
+    // Pages download off the UI isolate; gentler if a reader opened meanwhile.
     final limit = ReaderActivity.isOpen ? 1 : concurrency;
     final download = _downloader;
     if (useIsolate) {
@@ -266,7 +276,7 @@ class ChapterDownloads extends ChangeNotifier {
         : '${chapter.name} скачана не полностью ($present из ${pages.length} стр.)';
   }
 
-  /// JPEG, PNG, GIF or WebP signature.
+  /// JPEG, PNG, GIF, WebP, BMP or AVIF/HEIF signature.
   static Future<bool> _isImage(File file) async {
     final handle = await file.open();
     try {
@@ -275,6 +285,8 @@ class ChapterDownloads extends ChangeNotifier {
       return (b[0] == 0xFF && b[1] == 0xD8) ||
           (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) ||
           (b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) ||
+          (b[0] == 0x42 && b[1] == 0x4D) ||
+          (b[4] == 0x66 && b[5] == 0x74 && b[6] == 0x79 && b[7] == 0x70) ||
           (b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 &&
             b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50);
     } finally {
