@@ -13,6 +13,7 @@ import '../data/library_store.dart';
 import '../data/reading_completion.dart';
 import '../data/reader_activity.dart';
 import '../data/page_disk_cache.dart';
+import '../data/chapter_downloads.dart';
 import 'cached_page_image.dart';
 import '../data/image_header.dart';
 import 'detail_page.dart';
@@ -390,9 +391,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
+  String get _mangaId => widget.book.entries[widget.sourceKey]?.id ?? '';
+
+  /// A downloaded chapter opens from its files, with no network.
+  Future<List<PageImage>> _pagesFor(Chapter chapter) async =>
+      await ChapterDownloads.instance.localPages(widget.sourceKey, _mangaId, chapter.id) ??
+      await loadChapterPagesWithRetry(widget.repository.sources[widget.sourceKey]!, chapter);
+
   Future<List<PageImage>> _loadInitialChapter() async {
-    final pages = await loadChapterPagesWithRetry(
-      widget.repository.sources[widget.sourceKey]!, widget.chapter);
+    final pages = await _pagesFor(widget.chapter);
       if (mounted && _sessionActive) {
         if (pages.isNotEmpty) {
           _initialPage = _initialPage.clamp(0, pages.length - 1).toInt();
@@ -652,7 +659,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         for (var i = 0; i < segment.pages.length; i++) {
           final key = _VisibleChapterPage(segment.chapter, i, segment.pages.length).key;
           if (_diskSized.contains(key) || _pageRatios[key]?.value != null) continue;
-          final size = await PageDiskCache.instance.dimensions(segment.pages[i].url);
+          final size = await PageDiskCache.instance.dimensions(segment.pages[i]);
           if (!mounted) return;
           if (size == null) continue; // not downloaded yet: retried later
           _diskSized.add(key);
@@ -1072,8 +1079,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         return;
       }
       final next = ordered[index + 1];
-      final pages = await loadChapterPagesWithRetry(
-        widget.repository.sources[widget.sourceKey]!, next);
+      final pages = await _pagesFor(next);
       if (!mounted) return;
       if (pages.isEmpty) {
         setState(() => _nextError = 'Следующая глава пока недоступна');
@@ -1101,6 +1107,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (_fullScreen) unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     _saveTimer?.cancel();
     unawaited(_flushPosition());
+    // Optional: drop downloaded chapters once read, after the last auto-mark.
+    final library = widget.library, book = widget.book, source = widget.sourceKey;
+    final manga = _mangaId;
+    unawaited(_autoMarkChain.then((_) => ChapterDownloads.instance.deleteRead(
+      source, manga, (chapter) => library.isChapterRead(book, chapter, source))));
     _visiblePage.dispose();
     ReaderActivity.leave();
     _readerImageBudget.leave();

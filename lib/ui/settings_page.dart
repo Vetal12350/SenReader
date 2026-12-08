@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../data/catalog_repository.dart';
 import '../data/chapter_alert_controller.dart';
 import '../data/chapter_checker.dart';
+import '../data/chapter_downloads.dart';
 import '../data/chapter_scan_runner.dart';
 import '../data/library_store.dart';
 import 'chapter_notifications_panel.dart';
@@ -244,6 +245,38 @@ class _SettingsPageState extends State<SettingsPage> {
         padding: const EdgeInsets.only(top: 12),
         child: SelectableText(_backupResult!)),
       const SizedBox(height: 24),
+      const Text('Скачанные главы', style: TextStyle(
+        fontSize: 20, fontWeight: FontWeight.w700)),
+      FutureBuilder<void>(future: ChapterDownloads.instance.ready(),
+        builder: (context, _) => AnimatedBuilder(animation: ChapterDownloads.instance,
+          builder: (context, _) {
+            final downloads = ChapterDownloads.instance;
+            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Занято на устройстве: ${ChapterDownloads.formatBytes(downloads.totalBytes)}'),
+              SwitchListTile(contentPadding: EdgeInsets.zero,
+                key: const Key('downloads-delete-read'),
+                title: const Text('Удалять главу после прочтения'),
+                subtitle: const Text('Прочитанная скачанная глава удаляется при выходе из ридера '
+                  'или при открытии тайтла. Выключено по умолчанию.'),
+                value: downloads.autoDeleteRead,
+                onChanged: downloads.setAutoDeleteRead),
+              if (downloads.totalBytes > 0) OutlinedButton.icon(
+                onPressed: () async {
+                  final ok = await showDialog<bool>(context: context, builder: (context) =>
+                    AlertDialog(title: const Text('Удалить все скачанные главы?'),
+                      content: const Text('Отметки и позиция чтения не изменятся.'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(context, false),
+                          child: const Text('Отмена')),
+                        FilledButton(onPressed: () => Navigator.pop(context, true),
+                          child: const Text('Удалить')),
+                      ]));
+                  if (ok == true) await downloads.deleteAll();
+                },
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Удалить все скачанные')),
+            ]);
+          })),
     ]),
   );
 }
