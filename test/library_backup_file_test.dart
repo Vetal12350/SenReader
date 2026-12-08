@@ -95,6 +95,8 @@ void main() {
       repository: CatalogRepository(sources: {}), alerts: ChapterAlertController(preferences: MemoryAlertPreferences()))));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(find.byKey(const Key('backup-save')), 400);
+    await tester.ensureVisible(find.byKey(const Key('backup-save')));
+    await tester.pumpAndSettle();
     await tester.runAsync(() async {
       await tester.tap(find.byKey(const Key('backup-save')));
       await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -146,6 +148,8 @@ void main() {
         repository: CatalogRepository(sources: {}), alerts: ChapterAlertController(preferences: MemoryAlertPreferences()))));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.byKey(const Key('backup-save')), 400);
+      await tester.ensureVisible(find.byKey(const Key('backup-save')));
+      await tester.pumpAndSettle();
       await tester.runAsync(() async {
         await tester.tap(find.byKey(const Key('backup-save')));
         await Future<void>.delayed(const Duration(milliseconds: 150));

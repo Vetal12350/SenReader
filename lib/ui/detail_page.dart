@@ -11,6 +11,7 @@ import '../data/chapter_alert_controller.dart';
 import '../data/chapter_downloads.dart';
 import 'chapter_alert_offer.dart';
 import 'reader_page.dart';
+import 'shelves_ui.dart';
 import 'widgets.dart';
 
 class DetailPage extends StatefulWidget {
@@ -614,6 +615,13 @@ class _DetailPageState extends State<DetailPage> {
                 label: Text(saved?.favorite == true ? 'Любимое ♥' : 'В любимое'),
                 onPressed: () => widget.library.setFavorite(book,
                   saved?.favorite != true, preferredSource: selected),
+              ),
+              ActionChip(
+                avatar: const Icon(Icons.collections_bookmark_outlined, size: 18),
+                label: Text(saved?.shelves.isNotEmpty == true
+                    ? 'Полки: ${saved!.shelves.length}' : 'На полку'),
+                onPressed: () => pickShelves(context, widget.library, book,
+                  preferredSource: selected),
               ),
               Text(saved == null ? 'Нажми, чтобы добавить в библиотеку' :
                   status == 'viewed' ? 'Недавно открыто' : 'В библиотеке',

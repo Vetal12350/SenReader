@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:workmanager/workmanager.dart';
+import 'auto_backup.dart';
 import 'chapter_alert_preferences.dart';
 import 'chapter_scan_runner.dart';
 import 'chapter_scan_schedule.dart';
@@ -51,6 +52,8 @@ void chapterWorkDispatcher() {
         final reader = ReaderActivity.marker;
         await reader.prepare();
         final success = await ChapterScanRunner().run(shouldStop: reader.activeNow);
+        // Local only, never uploaded; skipped while a reader is open.
+        await trace.step('auto_backup', () => AutoBackup().runIfDue(shouldStop: reader.activeNow));
         trace.event('worker_result', success ? 'success' : 'retry');
         return success;
       });
@@ -135,8 +138,10 @@ class ChapterBackgroundScheduler {
     readerOpen: ReaderActivity.open, delay: const Duration(seconds: 20),
     // A reader opened mid-scan stops it before the next title; unchecked
     // titles stay due in the SQLite queue for WorkManager or the next resume.
-    scan: () async { await ChapterScanRunner().run(origin: 'app',
-      shouldStop: () => ReaderActivity.isOpen); });
+    scan: () async {
+      await AutoBackup().runIfDue(shouldStop: () => ReaderActivity.isOpen);
+      await ChapterScanRunner().run(origin: 'app',
+        shouldStop: () => ReaderActivity.isOpen); });
 
   static Future<void> initialize() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;

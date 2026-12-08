@@ -57,11 +57,13 @@ class CoverImage extends StatelessWidget {
 
 class MangaTile extends StatelessWidget {
   const MangaTile({super.key, required this.book, required this.onTap,
-    this.statusLabel, this.saved});
+    this.statusLabel, this.saved, this.unread});
   final UnifiedManga book;
   final VoidCallback onTap;
   final String? statusLabel;
   final SavedBook? saved;
+  /// Unread chapters of the active source; shown only when known and > 0.
+  final int? unread;
   static const coverAspectRatio = 0.72;
   static const titleStyle = TextStyle(fontSize: 12, fontWeight: FontWeight.w600);
 
@@ -105,6 +107,16 @@ class MangaTile extends StatelessWidget {
                         fontSize: 10, fontWeight: FontWeight.w700)),
                   ),
                 )),
+            if ((unread ?? 0) > 0)
+              Positioned(right: 6, top: badge != null ? 34 : 6, child: Semantics(
+                label: 'Непрочитано глав: $unread',
+                child: ExcludeSemantics(child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  decoration: BoxDecoration(color: const Color(0xFF3D7BFF),
+                    borderRadius: BorderRadius.circular(9)),
+                  child: Text(unread! > 999 ? '999+' : '$unread',
+                    style: const TextStyle(fontSize: 10, color: Colors.white,
+                      fontWeight: FontWeight.w800)))))),
             if (book.primary.rating != null)
               Positioned(right: 6, bottom: 6, child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
