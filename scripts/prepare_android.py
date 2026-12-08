@@ -63,6 +63,48 @@ keep.write_text('<resources xmlns:tools="http://schemas.android.com/tools" '
                 encoding='utf-8')
 
 
+# The reader keeps the screen on through a tiny channel instead of a plugin
+# (lib/ui/reader_comfort.dart, ReaderScreenAwake). The generated activity is
+# a bare FlutterActivity; keep its package line, replace the body.
+activities = list((manifest.parent / 'kotlin').rglob('MainActivity.kt'))
+if len(activities) != 1:
+    raise SystemExit('Expected one generated MainActivity.kt')
+activity = activities[0]
+package = re.search(r'^package [\w.]+$', activity.read_text(encoding='utf-8'), re.MULTILINE)
+if not package:
+    raise SystemExit('Generated MainActivity.kt has no package line')
+activity.write_text(package.group(0) + '''
+
+import android.view.View
+import android.view.WindowManager
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "senreader/screen")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "keepOn") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                if (call.arguments == true) window.addFlags(flag) else window.clearFlags(flag)
+                result.success(null)
+            }
+    }
+    // In touch mode Android gives no view initial focus, and key events
+    // (the reader's volume-key paging) only reach a focused FlutterView.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) findViewById<View>(FLUTTER_VIEW_ID)?.requestFocus()
+    }
+}
+''', encoding='utf-8')
+
+
 # flutter_local_notifications 22 requires Java API desugaring even for
 # immediate notifications. This applies only to the generated debug/release
 # Android wrapper and does not require committing SDK-generated files.

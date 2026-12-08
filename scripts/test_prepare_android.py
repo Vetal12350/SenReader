@@ -32,6 +32,11 @@ android {
     }
 }
 """, encoding="utf-8")
+        activity = root / "android/app/src/main/kotlin/app/senreader/senreader/MainActivity.kt"
+        activity.parent.mkdir(parents=True)
+        activity.write_text("package app.senreader.senreader\n\n"
+            "import io.flutter.embedding.android.FlutterActivity\n\n"
+            "class MainActivity : FlutterActivity()\n", encoding="utf-8")
         (root / "android/gradle.properties").write_text(
             "android.useAndroidX=true\nandroid.builtInKotlin=false\n", encoding="utf-8")
         if signed:
@@ -65,6 +70,11 @@ android {
         ).read_text()
         keep = ET.parse(resource_dir / 'raw/senreader_notification_keep.xml').getroot()
         assert keep.attrib['{http://schemas.android.com/tools}keep'] == '@drawable/senreader_launcher_monochrome'
+        kotlin = activity.read_text(encoding="utf-8")
+        assert kotlin.startswith("package app.senreader.senreader\n")
+        assert '"senreader/screen"' in kotlin and "FLAG_KEEP_SCREEN_ON" in kotlin
+        # Volume keys reach Flutter only with a focused FlutterView.
+        assert "findViewById<View>(FLUTTER_VIEW_ID)?.requestFocus()" in kotlin
         result = gradle.read_text(encoding="utf-8")
         assert "compileSdk = 36" in result
         assert "isCoreLibraryDesugaringEnabled = true" in result

@@ -11,13 +11,16 @@ import '../data/catalog_repository.dart';
 import '../data/page_load_retry.dart';
 import '../data/library_store.dart';
 import '../data/reading_completion.dart';
+import '../data/incognito.dart';
 import '../data/reader_activity.dart';
 import '../data/page_disk_cache.dart';
+import '../data/chapter_downloads.dart';
 import 'cached_page_image.dart';
 import '../data/image_header.dart';
 import 'detail_page.dart';
 import 'reader_prefetch_policy.dart';
 import 'reader_frame_metrics.dart';
+import 'reader_comfort.dart';
 
 /// Raises the bitmap cache while any reader is open; restores it afterwards.
 /// Memory pressure gives the memory back immediately.
@@ -235,10 +238,12 @@ class _RetryableReaderImageState extends State<_RetryableReaderImage> {
 class ReaderPage extends StatefulWidget {
   const ReaderPage({super.key, required this.book, required this.chapter,
     required this.sourceKey, required this.repository, required this.library,
-    this.chapters = const [], this.imageProviderFactory});
+    this.chapters = const [], this.imageProviderFactory, this.initialPage});
   @visibleForTesting
   final ImageProvider Function(PageImage, int)? imageProviderFactory;
   final List<Chapter> chapters;
+  /// Page to open at instead of the library's saved page («История»).
+  final int? initialPage;
   final UnifiedManga book;
   final Chapter chapter;
   final String sourceKey;
@@ -314,11 +319,25 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   // Distraction-free by default; users reveal controls with a central tap.
   bool _controlsVisible = false;
   bool _continuous = true;
+  ReaderMode _mode = ReaderMode.webtoon;
+  bool get _paged => _mode.paged;
+  // Paged mode uses the list's item indexes (pages, chapter boundaries,
+  // footer), so positions, read marking and prefetch see the same items.
+  PageController? _pageController;
+  int _pagedIndex = 0;
+  final ValueNotifier<bool> _pageZoomed = ValueNotifier(false);
+  // Where the list reopens after the paged mode; null: the opening page.
+  int? _listStart;
   bool _fullScreen = false;
   bool _pageNumbers = true;
   bool _fitHeight = false;
   bool _lightTheme = false;
   double _brightness = 100;
+  double _warmth = 0;
+  bool _grayscale = false;
+  bool _volumeKeys = false;
+  bool _keepScreenOn = true;
+  bool _holdingScreen = false;
   double _autoScrollSeconds = 5;
   bool _autoScrolling = false;
   int _autoScrollRun = 0;
@@ -329,18 +348,55 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       _continuous = prefs.getBool('senreader.reader.continuous') ?? true;
+      _mode = ReaderMode.parse(prefs.getString('senreader.reader.mode'));
       _pageNumbers = prefs.getBool('senreader.reader.page_numbers') ?? true;
       _fitHeight = prefs.getBool('senreader.reader.fit_height') ?? false;
       _lightTheme = prefs.getBool('senreader.reader.light_theme') ?? false;
       _brightness = (prefs.getDouble('senreader.reader.brightness') ?? 100).clamp(30.0, 100.0).toDouble();
       _autoScrollSeconds = (prefs.getDouble('senreader.reader.autoscroll') ?? 5).clamp(1.0, 12.0).toDouble();
+      _warmth = (prefs.getDouble('senreader.reader.warmth') ?? 0).clamp(0.0, 100.0).toDouble();
+      _grayscale = prefs.getBool('senreader.reader.grayscale') ?? false;
+      _volumeKeys = prefs.getBool('senreader.reader.volume_keys') ?? false;
+      _keepScreenOn = prefs.getBool('senreader.reader.keep_screen_on') ?? true;
     });
+    _syncScreenAwake();
+  }
+
+  void _syncScreenAwake() {
+    final want = _keepScreenOn;
+    if (want == _holdingScreen) return;
+    _holdingScreen = want;
+    want ? ReaderScreenAwake.hold() : ReaderScreenAwake.release();
+  }
+
+  /// Volume keys page only while this reader is the visible route; otherwise
+  /// (setting off, sheet or another page on top) the system changes volume.
+  bool _onHardwareKey(KeyEvent event) {
+    final step = readerVolumeKeyStep(event.logicalKey);
+    if (step == null || !_volumeKeys || !mounted ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return false;
+    }
+    // Repeats and key-ups are consumed too, so the volume never moves.
+    if (event is KeyDownEvent) _scrollScreen(step);
+    return true;
+  }
+
+  void _scrollScreen(int direction) {
+    _stopAutoScroll();
+    if (_paged) return _pageStep(direction);
+    if (!_itemScroll.isAttached || _segments.isEmpty) return;
+    unawaited(_scrollOffset.animateScroll(
+      offset: direction * MediaQuery.sizeOf(context).height * 0.9,
+      duration: const Duration(milliseconds: 250), curve: Curves.easeOut,
+    ).catchError((Object _) {}));
   }
 
   Future<void> _setReaderPref(String key, Object value) async {
     final prefs = await SharedPreferences.getInstance();
     if (value is bool) await prefs.setBool('senreader.reader.' + key, value);
     if (value is double) await prefs.setDouble('senreader.reader.' + key, value);
+    if (value is String) await prefs.setString('senreader.reader.$key', value);
   }
 
   void _onCenterTap(TapUpDetails details, Size viewport) {
@@ -348,6 +404,10 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     // (tests, split-screen, inset/resized windows).
     final size = viewport;
     final point = details.localPosition;
+    if (_paged && (point.dx < size.width * 0.22 || point.dx > size.width * 0.78)) {
+      _turnPage(point.dx < size.width / 2 ? -1 : 1);
+      return;
+    }
     if (point.dx < size.width * 0.22 || point.dx > size.width * 0.78 ||
         point.dy < size.height * 0.2 || point.dy > size.height * 0.8) {
       return;
@@ -368,6 +428,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _positions.itemPositions.addListener(_onVisiblePages);
     ReaderActivity.enter();
     _readerImageBudget.enter();
+    _syncScreenAwake();
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
   }
 
   @override
@@ -390,9 +452,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
+  String get _mangaId => widget.book.entries[widget.sourceKey]?.id ?? '';
+
+  /// A downloaded chapter opens from its files, with no network.
+  Future<List<PageImage>> _pagesFor(Chapter chapter) async =>
+      await ChapterDownloads.instance.localPages(widget.sourceKey, _mangaId, chapter.id) ??
+      await loadChapterPagesWithRetry(widget.repository.sources[widget.sourceKey]!, chapter);
+
   Future<List<PageImage>> _loadInitialChapter() async {
-    final pages = await loadChapterPagesWithRetry(
-      widget.repository.sources[widget.sourceKey]!, widget.chapter);
+    final pages = await _pagesFor(widget.chapter);
       if (mounted && _sessionActive) {
         if (pages.isNotEmpty) {
           _initialPage = _initialPage.clamp(0, pages.length - 1).toInt();
@@ -411,7 +479,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           }
           _pageCount = pages.length;
         });
-        if (pages.isNotEmpty) {
+        // Incognito: opening writes no position, marker or latest chapter.
+        if (pages.isNotEmpty && !Incognito.on) {
           // An opened chapter has an open eye immediately. Progress remains
           // independent so merely entering a page cannot skip the chapter.
           final page = _initialPage;
@@ -459,7 +528,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   int get _resumePage {
     if (!_sessionActive) return 0;
-    return widget.library.get(widget.book)?.pageIndexFor(widget.chapter, widget.sourceKey) ?? 0;
+    return widget.initialPage ?? widget.library.get(widget.book)?.pageIndexFor(widget.chapter, widget.sourceKey) ?? 0;
   }
 
   int get _itemCount {
@@ -540,7 +609,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         endIndex++;
         continue;
       }
-      if (chapterFullyRead(
+      if (!Incognito.on && chapterFullyRead(
           forwardScrolled: _hasForwardScrolled,
           passedChapterBoundary: passed,
           pageCount: segment.pages.length,
@@ -577,7 +646,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _loadingPageKeys.remove(item.key);
       if (!mounted) return;
       _loadedPageKeys.add(item.key);
-      _autoCompletePassedChapters(_positions.itemPositions.value);
+      _autoCompletePassedChapters(_visibleItems);
     });
   }
 
@@ -652,7 +721,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         for (var i = 0; i < segment.pages.length; i++) {
           final key = _VisibleChapterPage(segment.chapter, i, segment.pages.length).key;
           if (_diskSized.contains(key) || _pageRatios[key]?.value != null) continue;
-          final size = await PageDiskCache.instance.dimensions(segment.pages[i].url);
+          final size = await PageDiskCache.instance.dimensions(segment.pages[i]);
           if (!mounted) return;
           if (size == null) continue; // not downloaded yet: retried later
           _diskSized.add(key);
@@ -732,7 +801,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     // While the opening page is aligned at the top, preserve it even if a
     // later image decoded first. Anchoring the later image would scroll as
     // soon as the opening placeholder grows to its actual height.
-    final openingAnchor = _openingAnchorActive && first?.index == _initialPage &&
+    final openingAnchor = _openingAnchorActive && first?.index == (_listStart ?? _initialPage) &&
         first?.itemLeadingEdge == 0 ? first : null;
     final anchor = openingAnchor ??
         known.where((p) => p.itemLeadingEdge >= 0).firstOrNull ??
@@ -888,9 +957,58 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
+  /// What is on screen: the list's item positions, or the one current item
+  /// of the paged mode, filling the viewport.
+  Iterable<ItemPosition> get _visibleItems => _paged && _pageController != null
+      ? [ItemPosition(index: _pagedIndex, itemLeadingEdge: 0, itemTrailingEdge: 1)]
+      : _positions.itemPositions.value;
+
+  /// Item of the page being read, to reopen the other mode at.
+  int _currentItemIndex() =>
+      _itemIndexForPage(_activeChapter, _visiblePage.value) ?? _initialPage;
+
+  void _setMode(ReaderMode mode) {
+    if (mode == _mode) return;
+    _stopAutoScroll();
+    if (_paged && !mode.paged) {
+      _listStart = _currentItemIndex();
+      _openingAnchorActive = true;
+      final old = _pageController;
+      _pageController = null;
+      // The PageView still holds it until this frame is built.
+      WidgetsBinding.instance.addPostFrameCallback((_) => old?.dispose());
+    }
+    _pageZoomed.value = false;
+    _mode = mode;
+  }
+
+  PageController _startPaged() {
+    _pagedIndex = _currentItemIndex();
+    // The list reports its first positions itself; a PageView does not.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _paged) _onVisiblePages();
+    });
+    return PageController(initialPage: _pagedIndex);
+  }
+
+  void _pageStep(int delta) {
+    final controller = _pageController;
+    final target = _pagedIndex + delta;
+    if (controller == null || !controller.hasClients ||
+        target < 0 || target >= _itemCount) {
+      return;
+    }
+    unawaited(controller.animateToPage(target,
+      duration: const Duration(milliseconds: 250), curve: Curves.easeOut));
+  }
+
+  /// [screenSide] -1 is the left of the screen; in manga order that is forward.
+  void _turnPage(int screenSide) =>
+      _pageStep(_mode == ReaderMode.pagedRtl ? -screenSide : screenSide);
+
   void _onVisiblePages() {
     if (_segments.isEmpty) return;
-    final visible = _positions.itemPositions.value.where((position) =>
+    final visible = _visibleItems.where((position) =>
       position.itemTrailingEdge > 0 && position.itemLeadingEdge < 1).toList()
       ..sort((a, b) => a.index.compareTo(b.index));
 
@@ -1072,8 +1190,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         return;
       }
       final next = ordered[index + 1];
-      final pages = await loadChapterPagesWithRetry(
-        widget.repository.sources[widget.sourceKey]!, next);
+      final pages = await _pagesFor(next);
       if (!mounted) return;
       if (pages.isEmpty) {
         setState(() => _nextError = 'Следующая глава пока недоступна');
@@ -1101,9 +1218,21 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (_fullScreen) unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     _saveTimer?.cancel();
     unawaited(_flushPosition());
+    // Optional: drop downloaded chapters read in this session, after the
+    // last auto-mark. Other read downloads (kept on purpose) stay.
+    final library = widget.library, book = widget.book, source = widget.sourceKey;
+    final manga = _mangaId;
+    final shown = {for (final segment in _segments) segment.chapter.id};
+    unawaited(_autoMarkChain.then((_) => ChapterDownloads.instance.deleteRead(
+      source, manga, (chapter) => shown.contains(chapter.id) &&
+        library.isChapterRead(book, chapter, source))));
     _visiblePage.dispose();
+    _pageController?.dispose();
+    _pageZoomed.dispose();
     ReaderActivity.leave();
     _readerImageBudget.leave();
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
+    if (_holdingScreen) ReaderScreenAwake.release();
     super.dispose();
   }
 
@@ -1254,7 +1383,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   void _jumpPage(int index) {
     _stopAutoScroll();
     final itemIndex = _itemIndexForPage(_activeChapter, index);
-    if (itemIndex != null && _itemScroll.isAttached) {
+    if (itemIndex != null && _paged) {
+      _pageController?.jumpToPage(itemIndex);
+    } else if (itemIndex != null && _itemScroll.isAttached) {
       _itemScroll.jumpTo(index: itemIndex);
     }
   }
@@ -1345,6 +1476,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     unawaited(_runAutoScroll(run));
   }
 
+  Future<void> _setIncognito(bool on) async {
+    // Progress read before switching on is still saved.
+    if (on) {
+      _saveTimer?.cancel();
+      await _flushPosition();
+    }
+    Incognito.enabled.value = on;
+  }
+
   void _readerSettings() {
     showModalBottomSheet<void>(context: context, isScrollControlled: true,
       useSafeArea: true, builder: (sheet) => StatefulBuilder(
@@ -1363,6 +1503,22 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   icon: const Icon(Icons.close)),
               ]),
               const SizedBox(height: 10),
+              ValueListenableBuilder<bool>(valueListenable: Incognito.enabled,
+                builder: (context, on, _) => SwitchListTile(
+                  key: const Key('reader-incognito-switch'),
+                  title: const Text('Режим инкогнито'),
+                  subtitle: const Text('Не сохранять позицию, историю и отметки '
+                    'о прочтении. Выключается при перезапуске приложения.'),
+                  value: on, onChanged: _setIncognito)),
+              const ListTile(title: Text('Режим чтения')),
+              RadioGroup<ReaderMode>(groupValue: _mode,
+                onChanged: (mode) {
+                  if (mode != null) update(() => _setMode(mode), 'mode', mode.name);
+                },
+                child: Column(children: [
+                  for (final mode in ReaderMode.values)
+                    RadioListTile<ReaderMode>(value: mode, title: Text(mode.label)),
+                ])),
               SwitchListTile(title: const Text('Все главы подряд'),
                 value: _continuous, onChanged: (v) => update(
                   () => _continuous = v, 'continuous', v)),
@@ -1375,6 +1531,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   localSet(() {});
                   unawaited(SystemChrome.setEnabledSystemUIMode(
                     v ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge));
+                }),
+              SwitchListTile(title: const Text('Листать кнопками громкости'),
+                value: _volumeKeys, onChanged: (v) => update(
+                  () => _volumeKeys = v, 'volume_keys', v)),
+              SwitchListTile(title: const Text('Не гасить экран'),
+                value: _keepScreenOn, onChanged: (v) {
+                  update(() => _keepScreenOn = v, 'keep_screen_on', v);
+                  _syncScreenAwake();
                 }),
               const ListTile(title: Text('Тема')),
               SegmentedButton<bool>(segments: const [
@@ -1394,6 +1558,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   _brightness.round().toString() + '%')),
               Slider(min: 30, max: 100, divisions: 14, value: _brightness,
                 onChanged: (v) => update(() => _brightness = v, 'brightness', v)),
+              ListTile(title: Text('Ночной оттенок: ${_warmth.round()}%')),
+              Slider(min: 0, max: 100, divisions: 20, value: _warmth,
+                onChanged: (v) => update(() => _warmth = v, 'warmth', v)),
+              SwitchListTile(title: const Text('Оттенки серого'),
+                value: _grayscale, onChanged: (v) => update(
+                  () => _grayscale = v, 'grayscale', v)),
               ListTile(title: Text('Скорость автопрокрутки: ' +
                   _autoScrollSeconds.round().toString() + ' сек./экран')),
               Slider(min: 1, max: 12, divisions: 11, value: _autoScrollSeconds,
@@ -1407,6 +1577,130 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         }));
   }
 
+
+  /// One reader item (page, chapter boundary or footer), shared by the
+  /// webtoon list and the paged mode, which fits each page to the screen.
+  Widget _buildItem(BuildContext context, int index, BoxConstraints constraints,
+      {bool paged = false}) {
+    final heading = _headerChapterAt(index);
+    if (heading != null) {
+      return Container(
+        key: ValueKey('chapter-boundary-${heading.id}'),
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 22),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 18, vertical: 24),
+        decoration: BoxDecoration(
+          color: const Color(0xFF362016),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFFFF893F),
+            width: 1.5),
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.auto_stories_rounded,
+            color: Color(0xFFFFAC78), size: 30),
+          const SizedBox(height: 12),
+          const Text('СЛЕДУЮЩАЯ ГЛАВА',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Color(0xFFFFAC78),
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.5, fontSize: 12)),
+          const SizedBox(height: 8),
+          Text(displayChapterName(heading.name), textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white,
+              fontWeight: FontWeight.w700, fontSize: 21)),
+          const SizedBox(height: 10),
+          const Icon(Icons.keyboard_double_arrow_down_rounded,
+            color: Color(0xFFFFAC78), size: 28),
+        ]),
+      );
+    }
+    final item = _pageAt(index);
+    if (item == null) {
+      return Padding(padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (_nextLoading)
+            const CircularProgressIndicator()
+          else if (_nextError != null) ...[
+            Text(_nextError!, style: const TextStyle(color: Colors.white70)),
+            TextButton.icon(
+              onPressed: () {
+                setState(() => _nextError = null);
+                _appendNextChapter();
+              },
+              icon: const Icon(Icons.refresh),
+              label: const Text('Повторить загрузку'),
+            ),
+          ] else if (_atSeriesEnd) ...[
+            const Text('Конец доступных глав',
+              style: TextStyle(color: Colors.white70)),
+            FilledButton.icon(onPressed: _mark,
+              icon: const Icon(Icons.check),
+              label: const Text('Отметить прочитанной')),
+          ] else
+            const Text('Следующая глава загружается при прокрутке',
+              style: TextStyle(color: Colors.white70)),
+        ]),
+      );
+    }
+    final image = _segments.firstWhere(
+      (segment) => segment.chapter.id == item.chapter.id
+    ).pages[item.index];
+    final pageWidget = ValueListenableBuilder<double?>(
+      valueListenable: _ratioFor(item.key),
+      builder: (context, ratio, _) => ValueListenableBuilder<bool>(
+        valueListenable: _pixelsFor(item.key, index),
+        builder: (context, active, _) => _RetryableReaderImage(
+      key: ValueKey('reader-image-${item.key}-${_chapterReloads[item.chapter.id] ?? 0}'),
+      page: image,
+      active: active,
+      imageProvider: !active ? null : widget.imageProviderFactory?.call(image,
+        readerDecodeWidth(constraints.maxWidth,
+          MediaQuery.devicePixelRatioOf(context))),
+      pageIndex: item.index,
+      width: constraints.maxWidth,
+      height: paged ? constraints.maxHeight
+        : _fitHeight ? MediaQuery.sizeOf(context).height : null,
+      fit: paged || _fitHeight ? BoxFit.contain : BoxFit.fitWidth,
+      decodeWidth: readerDecodeWidth(
+        constraints.maxWidth,
+        MediaQuery.devicePixelRatioOf(context)),
+      knownHeight: paged || _fitHeight || ratio == null ? null : ratio * constraints.maxWidth,
+      onMeasuredHeight: (height) =>
+        _rememberHeight(item.key, height, width: constraints.maxWidth),
+      onLoaded: () => _registerLoadedPage(item),
+      onRefreshLinks: () => _refreshChapterImages(item.chapter),
+    )));
+    // No extra saveLayer/color processing with default colours:
+    // a long webtoon can contain dozens of images. Otherwise one
+    // matrix filter covers brightness, night tint and grayscale.
+    final colors = readerColorMatrix(brightness: _brightness,
+      warmth: _warmth, grayscale: _grayscale);
+    if (colors == null) return pageWidget;
+    return ColorFiltered(
+      colorFilter: ColorFilter.matrix(colors), child: pageWidget);
+  }
+
+
+  Widget _pagedView(BoxConstraints constraints) {
+    final controller = _pageController ??= _startPaged();
+    return ValueListenableBuilder<bool>(valueListenable: _pageZoomed,
+      // A zoomed page keeps sideways drags for panning; its edge swipe turns.
+      builder: (context, zoomed, _) => PageView.builder(
+        key: const Key('reader-paged'),
+        controller: controller,
+        reverse: _mode == ReaderMode.pagedRtl,
+        physics: zoomed ? const NeverScrollableScrollPhysics() : null,
+        itemCount: _itemCount,
+        onPageChanged: (index) {
+          _pagedIndex = index;
+          _pageZoomed.value = false;
+          _onVisiblePages();
+        },
+        itemBuilder: (context, index) => ReaderZoom(
+          onZoomChanged: (on) { if (index == _pagedIndex) _pageZoomed.value = on; },
+          onEdgeSwipe: _turnPage,
+          child: Center(child: _buildItem(context, index, constraints, paged: true)))));
+  }
 
   Widget _toolbar() {
     return Material(color: const Color(0xEE19171A),
@@ -1457,7 +1751,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                 else const SizedBox(width: 8),
                 IconButton(tooltip: !_autoScrolling
                     ? 'Автопрокрутка' : 'Остановить автопрокрутку',
-                  onPressed: _pageCount > 0 ? _toggleAutoscroll : null,
+                  onPressed: _pageCount > 0 && !_paged ? _toggleAutoscroll : null,
                   icon: Icon(!_autoScrolling
                     ? Icons.play_circle_outline : Icons.pause_circle_outline)),
                 IconButton(tooltip: 'Следующая глава',
@@ -1544,7 +1838,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   _openingAnchorActive = false;
                   _forward = delta > 0;
                 }
-                if (now > _lastMotionUs && _lastMotionUs > 0) {
+                // A page turn is not a fling: keep the list's prefetch depth.
+                if (!_paged && now > _lastMotionUs && _lastMotionUs > 0) {
                   _velocity = .7 * _velocity + .3 * delta * 1000000 / (now - _lastMotionUs);
                 }
                 _lastMotionUs = now;
@@ -1568,124 +1863,40 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                     notice.metrics.extentAfter <= 4;
                 if (firstReach && _reachedScrollableEnd) {
                   WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) _autoCompletePassedChapters(
-                      _positions.itemPositions.value);
+                    if (mounted) _autoCompletePassedChapters(_visibleItems);
                   });
                 }
               }
               return false;
             },
-            child: ValueListenableBuilder<int>(
+            child: _paged ? _pagedView(constraints) : ReaderZoom(child: ValueListenableBuilder<int>(
             valueListenable: _listGeometryRevision,
             builder: (context, revision, child) => ScrollablePositionedList.builder(
             key: ValueKey('${widget.sourceKey}:${widget.chapter.id}'),
             itemPositionsListener: _positions,
             itemScrollController: _itemScroll,
             scrollOffsetController: _scrollOffset,
-            initialScrollIndex: _initialPage,
+            initialScrollIndex: _listStart ?? _initialPage,
             itemCount: _itemCount,
-            itemBuilder: (context, index) {
-              final heading = _headerChapterAt(index);
-              if (heading != null) {
-                return Container(
-                  key: ValueKey('chapter-boundary-${heading.id}'),
-                  margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 22),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18, vertical: 24),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF362016),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: const Color(0xFFFF893F),
-                      width: 1.5),
-                  ),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    const Icon(Icons.auto_stories_rounded,
-                      color: Color(0xFFFFAC78), size: 30),
-                    const SizedBox(height: 12),
-                    const Text('СЛЕДУЮЩАЯ ГЛАВА',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Color(0xFFFFAC78),
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.5, fontSize: 12)),
-                    const SizedBox(height: 8),
-                    Text(displayChapterName(heading.name), textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white,
-                        fontWeight: FontWeight.w700, fontSize: 21)),
-                    const SizedBox(height: 10),
-                    const Icon(Icons.keyboard_double_arrow_down_rounded,
-                      color: Color(0xFFFFAC78), size: 28),
-                  ]),
-                );
-              }
-              final item = _pageAt(index);
-              if (item == null) {
-                return Padding(padding: const EdgeInsets.all(24),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    if (_nextLoading)
-                      const CircularProgressIndicator()
-                    else if (_nextError != null) ...[
-                      Text(_nextError!, style: const TextStyle(color: Colors.white70)),
-                      TextButton.icon(
-                        onPressed: () {
-                          setState(() => _nextError = null);
-                          _appendNextChapter();
-                        },
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('Повторить загрузку'),
-                      ),
-                    ] else if (_atSeriesEnd) ...[
-                      const Text('Конец доступных глав',
-                        style: TextStyle(color: Colors.white70)),
-                      FilledButton.icon(onPressed: _mark,
-                        icon: const Icon(Icons.check),
-                        label: const Text('Отметить прочитанной')),
-                    ] else
-                      const Text('Следующая глава загружается при прокрутке',
-                        style: TextStyle(color: Colors.white70)),
-                  ]),
-                );
-              }
-              final image = _segments.firstWhere(
-                (segment) => segment.chapter.id == item.chapter.id
-              ).pages[item.index];
-              final pageWidget = ValueListenableBuilder<double?>(
-                valueListenable: _ratioFor(item.key),
-                builder: (context, ratio, _) => ValueListenableBuilder<bool>(
-                  valueListenable: _pixelsFor(item.key, index),
-                  builder: (context, active, _) => _RetryableReaderImage(
-                key: ValueKey('reader-image-${item.key}-${_chapterReloads[item.chapter.id] ?? 0}'),
-                page: image,
-                active: active,
-                imageProvider: !active ? null : widget.imageProviderFactory?.call(image,
-                  readerDecodeWidth(constraints.maxWidth,
-                    MediaQuery.devicePixelRatioOf(context))),
-                pageIndex: item.index,
-                width: constraints.maxWidth,
-                height: _fitHeight ? MediaQuery.sizeOf(context).height : null,
-                fit: _fitHeight ? BoxFit.contain : BoxFit.fitWidth,
-                decodeWidth: readerDecodeWidth(
-                  constraints.maxWidth,
-                  MediaQuery.devicePixelRatioOf(context)),
-                knownHeight: _fitHeight || ratio == null ? null : ratio * constraints.maxWidth,
-                onMeasuredHeight: (height) =>
-                  _rememberHeight(item.key, height, width: constraints.maxWidth),
-                onLoaded: () => _registerLoadedPage(item),
-                onRefreshLinks: () => _refreshChapterImages(item.chapter),
-              )));
-              // No extra saveLayer/color processing at the default 100%
-              // brightness: a long webtoon can contain dozens of images.
-              if (_brightness >= 100) return pageWidget;
-              return ColorFiltered(
-                colorFilter: ColorFilter.mode(
-                  Colors.black.withValues(alpha: (100 - _brightness) / 100),
-                  BlendMode.srcATop),
-                child: pageWidget,
-              );
-            },
-          )));
+            itemBuilder: (context, index) => _buildItem(context, index, constraints),
+          ))));
         },
       ),
         )); })),
+        Positioned(right: 8, top: MediaQuery.paddingOf(context).top + 8 +
+            (_controlsVisible ? kToolbarHeight : 0),
+          child: ValueListenableBuilder<bool>(valueListenable: Incognito.enabled,
+            builder: (context, on, _) => !on ? const SizedBox.shrink() : IgnorePointer(
+              child: DecoratedBox(key: const Key('reader-incognito'),
+                decoration: BoxDecoration(color: const Color(0xCC151317),
+                  borderRadius: BorderRadius.circular(12)),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.visibility_off_outlined, size: 14, color: Colors.white),
+                    SizedBox(width: 4),
+                    Text('Инкогнито', style: TextStyle(color: Colors.white, fontSize: 12)),
+                  ])))))),
         if (_controlsVisible)
           Positioned(top: 0, left: 0, right: 0,
             height: kToolbarHeight + MediaQuery.paddingOf(context).top,

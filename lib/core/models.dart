@@ -61,9 +61,11 @@ DateTime? sourceChapterDate(Object? raw) {
 }
 
 class PageImage {
-  const PageImage(this.url, {this.headers = const {}});
+  const PageImage(this.url, {this.headers = const {}, this.file});
   final String url;
   final Map<String, String> headers;
+  /// Downloaded copy on the device (offline chapter); [url] stays its identity.
+  final String? file;
 }
 
 class MangaCreator {

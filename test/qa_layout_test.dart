@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -158,14 +159,15 @@ void main() {
     final row = find.widgetWithText(ListTile, displayChapterName(source.chapters[1].name));
     await tester.scrollUntilVisible(row, 220, scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: row, matching: find.byType(IconButton)));
+    // The eye is the first button; the second downloads the chapter.
+    await tester.tap(find.descendant(of: row, matching: find.byType(IconButton)).first);
     await tester.pumpAndSettle();
     expect(find.byType(ReaderPage), findsNothing);
     expect(library.isChapterRead(source.book, source.chapters[1], source.key), true);
     expect(library.isChapterRead(source.book, source.chapters[2], source.key), true);
     expect(library.isChapterRead(source.book, source.chapters[0], source.key), false);
     expect(find.descendant(of: row, matching: find.byIcon(Icons.visibility_outlined)), findsOneWidget);
-    await tester.tap(find.descendant(of: row, matching: find.byType(IconButton)));
+    await tester.tap(find.descendant(of: row, matching: find.byType(IconButton)).first);
     await tester.pumpAndSettle();
     expect(library.isChapterRead(source.book, source.chapters[1], source.key), false);
     expect(library.isChapterRead(source.book, source.chapters[2], source.key), true);
@@ -187,6 +189,7 @@ void main() {
     expect(find.byType(AppBar), findsNothing);
     expect(find.byTooltip('Список глав'), findsNothing);
     await tester.tapAt(const Offset(160, 350));
+    await tester.pump(kDoubleTapTimeout); // a single tap waits out double-tap zoom
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, displayChapterName(source.chapters[1].name)), findsOneWidget);
     expect(find.byTooltip('Список глав'), findsOneWidget);
@@ -198,6 +201,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AppBar), findsNothing);
     await tester.tapAt(const Offset(160, 350));
+    await tester.pump(kDoubleTapTimeout); // a single tap waits out double-tap zoom
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, displayChapterName(source.chapters[0].name)), findsOneWidget);
     expect(find.byTooltip('Предыдущая глава'), findsOneWidget);
@@ -222,6 +226,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithIcon(IconButton, Icons.visibility_off_outlined), findsNothing);
     await tester.tapAt(const Offset(400, 300));
+    await tester.pump(kDoubleTapTimeout); // a single tap waits out double-tap zoom
     await tester.pumpAndSettle();
     // The chapter has an open eye immediately when the reader opens.
     expect(library.isChapterRead(source.book, source.chapters[1], source.key), true);
