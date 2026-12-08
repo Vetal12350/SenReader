@@ -15,6 +15,7 @@ import 'data/chapter_background_scheduler.dart';
 import 'ui/detail_page.dart';
 import 'ui/history_page.dart';
 import 'ui/shelves_ui.dart';
+import 'ui/statistics_page.dart';
 import 'ui/reader_page.dart';
 import 'ui/widgets.dart';
 import 'data/chapter_alert_controller.dart';
@@ -897,6 +898,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) =>
             HistoryPage(library: widget.library, repository: widget.repository,
               alerts: alerts)))),
+        ListTile(leading: const Icon(Icons.insights_outlined),
+          title: const Text('Статистика'),
+          subtitle: const Text('Прочитанные главы, статусы и дни чтения'),
+          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) =>
+            StatisticsPage(library: widget.library)))),
       ]) : tab == 2 ? AnimatedBuilder(
         animation: widget.library,
         builder: (context, _) {

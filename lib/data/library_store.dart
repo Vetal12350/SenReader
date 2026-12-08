@@ -5,6 +5,7 @@ import '../core/models.dart';
 import '../core/chapter_identity.dart';
 import '../core/reader_trace.dart';
 import 'chapter_inbox_store.dart';
+import 'incognito.dart';
 import 'reading_history.dart';
 import '../core/title_matching.dart';
 
@@ -966,6 +967,8 @@ class LibraryStore extends ChangeNotifier {
   Future<void> savePosition(UnifiedManga book, Chapter chapter, String source,
       {required int pageIndex, required int pageCount,
        String? expectedProfile}) async {
+    // Incognito: no position, «Читаемое сейчас» or history for any caller.
+    if (Incognito.on) return;
     // Called every few pages while reading: avoid a full library decode
     // unless storage changed underneath this instance.
     await _reloadIfChanged();

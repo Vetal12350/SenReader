@@ -11,6 +11,7 @@ import '../data/catalog_repository.dart';
 import '../data/page_load_retry.dart';
 import '../data/library_store.dart';
 import '../data/reading_completion.dart';
+import '../data/incognito.dart';
 import '../data/reader_activity.dart';
 import '../data/page_disk_cache.dart';
 import '../data/chapter_downloads.dart';
@@ -420,7 +421,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           }
           _pageCount = pages.length;
         });
-        if (pages.isNotEmpty) {
+        // Incognito: opening writes no position, marker or latest chapter.
+        if (pages.isNotEmpty && !Incognito.on) {
           // An opened chapter has an open eye immediately. Progress remains
           // independent so merely entering a page cannot skip the chapter.
           final page = _initialPage;
@@ -549,7 +551,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         endIndex++;
         continue;
       }
-      if (chapterFullyRead(
+      if (!Incognito.on && chapterFullyRead(
           forwardScrolled: _hasForwardScrolled,
           passedChapterBoundary: passed,
           pageCount: segment.pages.length,
@@ -1361,6 +1363,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     unawaited(_runAutoScroll(run));
   }
 
+  Future<void> _setIncognito(bool on) async {
+    // Progress read before switching on is still saved.
+    if (on) {
+      _saveTimer?.cancel();
+      await _flushPosition();
+    }
+    Incognito.enabled.value = on;
+  }
+
   void _readerSettings() {
     showModalBottomSheet<void>(context: context, isScrollControlled: true,
       useSafeArea: true, builder: (sheet) => StatefulBuilder(
@@ -1379,6 +1390,13 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   icon: const Icon(Icons.close)),
               ]),
               const SizedBox(height: 10),
+              ValueListenableBuilder<bool>(valueListenable: Incognito.enabled,
+                builder: (context, on, _) => SwitchListTile(
+                  key: const Key('reader-incognito-switch'),
+                  title: const Text('Режим инкогнито'),
+                  subtitle: const Text('Не сохранять позицию, историю и отметки '
+                    'о прочтении. Выключается при перезапуске приложения.'),
+                  value: on, onChanged: _setIncognito)),
               SwitchListTile(title: const Text('Все главы подряд'),
                 value: _continuous, onChanged: (v) => update(
                   () => _continuous = v, 'continuous', v)),
@@ -1702,6 +1720,20 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         },
       ),
         )); })),
+        Positioned(right: 8, top: MediaQuery.paddingOf(context).top + 8 +
+            (_controlsVisible ? kToolbarHeight : 0),
+          child: ValueListenableBuilder<bool>(valueListenable: Incognito.enabled,
+            builder: (context, on, _) => !on ? const SizedBox.shrink() : IgnorePointer(
+              child: DecoratedBox(key: const Key('reader-incognito'),
+                decoration: BoxDecoration(color: const Color(0xCC151317),
+                  borderRadius: BorderRadius.circular(12)),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.visibility_off_outlined, size: 14, color: Colors.white),
+                    SizedBox(width: 4),
+                    Text('Инкогнито', style: TextStyle(color: Colors.white, fontSize: 12)),
+                  ])))))),
         if (_controlsVisible)
           Positioned(top: 0, left: 0, right: 0,
             height: kToolbarHeight + MediaQuery.paddingOf(context).top,
