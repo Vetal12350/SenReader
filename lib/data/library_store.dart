@@ -5,6 +5,7 @@ import '../core/models.dart';
 import '../core/chapter_identity.dart';
 import '../core/reader_trace.dart';
 import 'chapter_inbox_store.dart';
+import 'reading_history.dart';
 import '../core/title_matching.dart';
 
 /// An actual reader visit, independent of edits, discovery and sync revisions.
@@ -43,6 +44,7 @@ class SavedBook {
     Map<String, Set<String>>? sourceSeenChapterKeys,
     Map<String, int>? sourceChapterDates,
     Map<String, int>? chapterPageIndexes,
+    Set<String>? shelves,
     this.favorite = false,
     this.syncEditedAt = 0,
     this.lastReading,
@@ -58,6 +60,7 @@ class SavedBook {
         sourceSeenChapterKeys = sourceSeenChapterKeys ?? <String, Set<String>>{},
         sourceChapterDates = sourceChapterDates ?? <String, int>{},
         _chapterPageIndexes = chapterPageIndexes ?? <String, int>{},
+        shelves = shelves ?? <String>{},
         preferredSource = chooseSource(entries, preferredSource, lastSource) {
     // Preserve legacy keys, but attribute unscoped read history only to its
     // original source. Never project completion onto another translation.
@@ -116,6 +119,81 @@ class SavedBook {
   final Map<String, Set<String>> sourceSeenChapterKeys;
   /// Genuine source-provided publication timestamps (UTC milliseconds).
   final Map<String, int> sourceChapterDates;
+  /// Names of the user's own shelves this title is on.
+  final Set<String> shelves;
+
+  /// Trimmed shelf name, or null when empty or too long.
+  static String? cleanShelfName(String raw) {
+    final name = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+    return name.isEmpty || name.length > 40 ? null : name;
+  }
+
+  static Set<String> _decodeShelves(Object? raw) => raw is List
+      ? raw.whereType<String>().map(cleanShelfName).whereType<String>().take(100).toSet()
+      : <String>{};
+
+  /// Canonical `v<volume>:c<chapter>` key split into (volume, chapter).
+  static (String, String)? _volumeChapter(String key) {
+    final split = key.indexOf(':c');
+    return !key.startsWith('v') || split < 2 ? null
+        : (key.substring(1, split), key.substring(split + 2));
+  }
+
+  (String, int?, int)? _unreadStamp;
+  int? _unreadMemo;
+
+  /// Chapters a scan of the active source saw that carry no read marker of
+  /// that same source. Null when the app has no chapter list for it.
+  int? get unreadChapters {
+    final source = preferredSource;
+    final seen = sourceSeenChapterKeys[source];
+    // shortcut: memo keyed on set sizes (the «Моё» grid rebuilds on every
+    // reader save); a same-size swap stays stale until the next reload.
+    final stamp = (source, seen?.length, readChapterKeys.length);
+    if (stamp == _unreadStamp) return _unreadMemo;
+    _unreadStamp = stamp;
+    return _unreadMemo = _countUnread(source, seen);
+  }
+
+  int? _countUnread(String source, Set<String>? seen) {
+    final known = <String, Set<String>>{};
+    for (final key in seen ?? const <String>{}) {
+      final parts = _volumeChapter(key);
+      if (parts != null) known.putIfAbsent(parts.$2, () => {}).add(parts.$1);
+    }
+    if (known.isEmpty) return null;
+    final prefix = '$source|';
+    final read = <String, Set<String>>{};
+    for (final key in readChapterKeys) {
+      if (!key.startsWith(prefix)) continue;
+      final parts = _volumeChapter(key.substring(prefix.length));
+      if (parts != null) read.putIfAbsent(parts.$2, () => {}).add(parts.$1);
+    }
+    var unread = 0;
+    for (final MapEntry(key: chapter, value: volumes) in known.entries) {
+      final readVolumes = read[chapter] ?? const <String>{};
+      // Volume 0 is "not assigned yet": the same chapter before and after
+      // the source numbered its volume (as in compareChapterChronology).
+      final assigned = volumes.where((volume) => volume != '0');
+      for (final volume in assigned.isEmpty ? const ['0'] : assigned) {
+        if (!readVolumes.contains(volume) && !readVolumes.contains('0') &&
+            !(volume == '0' && readVolumes.isNotEmpty)) {
+          unread++;
+        }
+      }
+    }
+    return unread;
+  }
+
+  /// Newest source-provided chapter date of the active source; 0 if unknown.
+  int get latestChapterAt {
+    final prefix = '$preferredSource|';
+    var latest = 0;
+    for (final entry in sourceChapterDates.entries) {
+      if (entry.value > latest && entry.key.startsWith(prefix)) latest = entry.value;
+    }
+    return latest;
+  }
   // Recent nonzero positions, separate from the title's current resume target.
   static const _recentChapterLimit = 32;
   final Map<String, int> _chapterPageIndexes;
@@ -195,6 +273,8 @@ class SavedBook {
     'sourceSeenChapterKeys': sourceSeenChapterKeys.map((k, v) =>
         MapEntry(k, _sortedHistory(v))),
     'sourceChapterDates': sourceChapterDates,
+    // Always present: a record without it comes from an older app version.
+    'shelves': _sortedHistory(shelves),
   };
   factory SavedBook.fromJson(Map<String, dynamic> json) {
     final raw = json['entries'] as Map? ?? {};
@@ -246,8 +326,22 @@ class SavedBook {
       sourceChapterDates: (json['sourceChapterDates'] is Map
           ? (json['sourceChapterDates'] as Map) : {}).map((k, v) =>
           MapEntry(k.toString(), v is num ? v.toInt() : 0)),
+      shelves: _decodeShelves(json['shelves']),
     );
   }
+}
+
+/// «Моё» order: 'unread' (most unread first) or 'updated' (newest source
+/// chapter first). Titles without data go last; ties keep the given order.
+List<SavedBook> sortLibrary(List<SavedBook> books, String mode) {
+  if (mode != 'unread' && mode != 'updated') return books;
+  final value = {for (final book in books) book:
+      mode == 'unread' ? book.unreadChapters ?? -1 : book.latestChapterAt};
+  final position = {for (var i = 0; i < books.length; i++) books[i]: i};
+  return [...books]..sort((a, b) {
+    final order = value[b]!.compareTo(value[a]!);
+    return order != 0 ? order : position[a]!.compareTo(position[b]!);
+  });
 }
 
 /// Validated, non-destructive library transfer for a one-time signing change.
@@ -275,6 +369,10 @@ class LibraryStore extends ChangeNotifier {
   String get profileId => _storageKey == storageKey ? '' :
       _storageKey.substring(storageKey.length + '.user.'.length);
   String get _deletedKey => '$_storageKey.deleted';
+  // Device-local list so a new, still empty shelf exists; membership itself
+  // is a per-book field and syncs with the book.
+  String get _shelvesKey => '$_storageKey.shelves';
+  final List<String> _shelfNames = [];
   static String _comparisonPayload(SavedBook book) =>
       jsonEncode(book.toJson()..remove('syncEditedAt'));
 
@@ -435,6 +533,11 @@ class LibraryStore extends ChangeNotifier {
         book.sourceChapterDates['$source|${entry.key}'] = entry.value as int;
       }
     }
+    _shelfNames.clear();
+    try {
+      final shelves = jsonDecode(prefs.getString(_shelvesKey) ?? '[]');
+      if (shelves is List) _shelfNames.addAll(SavedBook._decodeShelves(shelves));
+    } catch (_) { /* A broken shelf list never blocks the library. */ }
     _tombstones.clear();
     final rawDeleted = prefs.getString(_deletedKey);
     if (rawDeleted != null) {
@@ -475,6 +578,70 @@ class LibraryStore extends ChangeNotifier {
       return;
     }
     await _reload();
+  }
+
+  /// The user's shelves: local ones (also empty) and any synced with books.
+  List<String> get shelves =>
+      {..._shelfNames, for (final book in _books.values) ...book.shelves}.toList()..sort();
+
+  Future<void> _saveShelves() async {
+    final key = _shelvesKey;
+    await (await SharedPreferences.getInstance()).setString(key, jsonEncode(_shelfNames));
+  }
+
+  Future<bool> createShelf(String name) async {
+    final clean = SavedBook.cleanShelfName(name);
+    if (clean == null) return false;
+    await _reload();
+    if (shelves.contains(clean)) return false;
+    _shelfNames.add(clean);
+    await _saveShelves();
+    notifyListeners();
+    return true;
+  }
+
+  Future<bool> renameShelf(String from, String to) async {
+    final clean = SavedBook.cleanShelfName(to);
+    if (clean == null) return false;
+    await _reload();
+    if (!shelves.contains(from) || (clean != from && shelves.contains(clean))) return false;
+    if (clean == from) return true;
+    _shelfNames..remove(from)..add(clean);
+    for (final book in _books.values) {
+      if (book.shelves.remove(from)) book.shelves.add(clean);
+    }
+    await _saveShelves();
+    await _save();
+    return true;
+  }
+
+  /// Removes only the shelf and its memberships; every book stays.
+  Future<void> deleteShelf(String name) async {
+    await _reload();
+    _shelfNames.remove(name);
+    for (final book in _books.values) {
+      book.shelves.remove(name);
+    }
+    await _saveShelves();
+    await _save();
+  }
+
+  Future<void> setShelf(UnifiedManga book, String shelf, bool member,
+      {String preferredSource = ''}) async {
+    await _reload();
+    if (!shelves.contains(shelf)) return;
+    final key = normalizedTitle(book.title);
+    final item = member ? _books.putIfAbsent(key, () => SavedBook(title: book.title,
+        entries: {...book.entries}, preferredSource: preferredSource, status: 'viewed'))
+      : _books[key];
+    if (item == null) return;
+    if (!_shelfNames.contains(shelf)) {
+      // A shelf known only from synced books stays after its last book leaves.
+      _shelfNames.add(shelf);
+      await _saveShelves();
+    }
+    member ? item.shelves.add(shelf) : item.shelves.remove(shelf);
+    await _save();
   }
 
   bool has(UnifiedManga book) => _books.containsKey(normalizedTitle(book.title));
@@ -583,6 +750,11 @@ class LibraryStore extends ChangeNotifier {
           // Sources are never removed from a book, so a local source the remote
           // copy lacks came from a merge here: keep it with its own history.
           final local = _books[remote.key];
+          // An older app drops unknown fields: keep this device's shelves.
+          if (!raw.containsKey('shelves') && (local?.shelves.isNotEmpty ?? false)) {
+            readingMerged = true;
+            book.shelves.addAll(local!.shelves);
+          }
           for (final source in local?.entries.keys.where(
               (s) => !book.entries.containsKey(s)).toList() ?? const <String>[]) {
             readingMerged = true;
@@ -731,6 +903,7 @@ class LibraryStore extends ChangeNotifier {
     target.lastReading ??= other.lastReading; // keep its «Читаемое сейчас» card
     if (const {'viewed', 'planned'}.contains(target.status)) target.status = other.status;
     target.favorite = target.favorite || other.favorite;
+    target.shelves.addAll(other.shelves);
     _books.remove(normalizedTitle(absorb.title));
     await _save();
     notifyListeners();
@@ -821,7 +994,17 @@ class LibraryStore extends ChangeNotifier {
     item.lastReading = ReadingVisit(source: source, titleId: item.entries[source]!.id,
       chapterId: chapter.id, chapterName: chapter.name,
       pageIndex: item.lastPageIndex, pageCount: item.lastPageCount, at: item.lastUpdatedAt);
+    final profile = profileId;
     await _save(expectedProfile: expectedProfile);
+    try {
+      final visit = item.lastReading!;
+      await ReadingHistory(profileId: profile).record(HistoryEntry(book: item.key,
+        title: item.title, source: source, titleId: visit.titleId,
+        chapterId: chapter.id, chapterName: chapter.name, pageIndex: visit.pageIndex,
+        pageCount: visit.pageCount, at: visit.at));
+    } catch (_) {
+      // History is a convenience; it must never fail a position save.
+    }
   }
 
   Future<void> markRead(UnifiedManga book, Chapter chapter, String source,

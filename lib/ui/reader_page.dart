@@ -236,10 +236,12 @@ class _RetryableReaderImageState extends State<_RetryableReaderImage> {
 class ReaderPage extends StatefulWidget {
   const ReaderPage({super.key, required this.book, required this.chapter,
     required this.sourceKey, required this.repository, required this.library,
-    this.chapters = const [], this.imageProviderFactory});
+    this.chapters = const [], this.imageProviderFactory, this.initialPage});
   @visibleForTesting
   final ImageProvider Function(PageImage, int)? imageProviderFactory;
   final List<Chapter> chapters;
+  /// Page to open at instead of the library's saved page («История»).
+  final int? initialPage;
   final UnifiedManga book;
   final Chapter chapter;
   final String sourceKey;
@@ -466,7 +468,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   int get _resumePage {
     if (!_sessionActive) return 0;
-    return widget.library.get(widget.book)?.pageIndexFor(widget.chapter, widget.sourceKey) ?? 0;
+    return widget.initialPage ?? widget.library.get(widget.book)?.pageIndexFor(widget.chapter, widget.sourceKey) ?? 0;
   }
 
   int get _itemCount {

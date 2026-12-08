@@ -13,6 +13,8 @@ import 'ui/chapter_inbox_panel.dart';
 import 'ui/notification_navigation.dart';
 import 'data/chapter_background_scheduler.dart';
 import 'ui/detail_page.dart';
+import 'ui/history_page.dart';
+import 'ui/shelves_ui.dart';
 import 'ui/reader_page.dart';
 import 'ui/widgets.dart';
 import 'data/chapter_alert_controller.dart';
@@ -167,6 +169,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   }
 
   String libraryFilter = 'all';
+  String librarySort = 'default';
   String? catalogType;
   String? catalogStatus;
   String? catalogTranslationStatus;
@@ -888,36 +891,69 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         ListTile(leading: const Icon(Icons.notifications_active_outlined),
           title: const Text('Уведомления о главах'),
           onTap: () => setState(() => tab = 3)),
+        ListTile(leading: const Icon(Icons.history),
+          title: const Text('История'),
+          subtitle: const Text('Недавно открытые главы'),
+          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) =>
+            HistoryPage(library: widget.library, repository: widget.repository,
+              alerts: alerts)))),
       ]) : tab == 2 ? AnimatedBuilder(
         animation: widget.library,
         builder: (context, _) {
-          final saved = widget.library.items.where(
-            (item) => item.status != 'viewed' || item.favorite).toList();
-          final filtered = saved.where((item) =>
-            libraryFilter == 'all' || (libraryFilter == 'favorite'
-              ? item.favorite : item.status == libraryFilter)).toList();
+          final saved = widget.library.items.where((item) =>
+            item.status != 'viewed' || item.favorite || item.shelves.isNotEmpty).toList();
+          final shelves = widget.library.shelves;
+          // A renamed or deleted shelf falls back to «Все».
+          final filter = libraryFilter.startsWith('shelf:') &&
+              !shelves.contains(libraryFilter.substring(6)) ? 'all' : libraryFilter;
+          bool matches(SavedBook item, String option) => option == 'all' ||
+            (option == 'favorite' ? item.favorite
+              : option.startsWith('shelf:') ? item.shelves.contains(option.substring(6))
+              : item.status == option);
+          final filtered = sortLibrary(
+            saved.where((item) => matches(item, filter)).toList(), librarySort);
           return saved.isEmpty
             ? const EmptyView(icon: Icons.bookmark_border, text: 'Здесь появятся сохранённые тайтлы')
             : ListView(padding: const EdgeInsets.all(16), children: [
-                SectionTitle('Мои закладки', subtitle: '${saved.length} произведений'),
+                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Expanded(child: SectionTitle('Мои закладки',
+                    subtitle: '${saved.length} произведений')),
+                  PopupMenuButton<String>(
+                    key: const Key('library-sort'),
+                    tooltip: 'Сортировка',
+                    icon: const Icon(Icons.sort),
+                    initialValue: librarySort,
+                    onSelected: (value) => setState(() => librarySort = value),
+                    itemBuilder: (context) => const [
+                      PopupMenuItem(value: 'default', child: Text('По умолчанию')),
+                      PopupMenuItem(value: 'unread', child: Text('Непрочитанные')),
+                      PopupMenuItem(value: 'updated', child: Text('Последнее обновление')),
+                    ],
+                  ),
+                ]),
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(children: [
-                    for (final option in const [
+                    for (final option in [
                       ('all', 'Все'),
                       ('reading', 'Читаю'), ('planned', 'В планах'),
                       ('completed', 'Прочитано'), ('dropped', 'Заброшено'),
-                      ('favorite', 'Любимое')
+                      ('favorite', 'Любимое'),
+                      for (final shelf in shelves) ('shelf:$shelf', shelf),
                     ]) ...[
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: ChoiceChip(
-                          label: Text('${option.$2} ${option.$1 == 'all' ? saved.length : saved.where((b) => option.$1 == 'favorite' ? b.favorite : b.status == option.$1).length}'),
-                          selected: libraryFilter == option.$1,
+                          label: Text('${option.$2} ${saved.where((b) => matches(b, option.$1)).length}'),
+                          selected: filter == option.$1,
                           onSelected: (_) => setState(() => libraryFilter = option.$1),
                         ),
                       ),
                     ],
+                    ActionChip(
+                      avatar: const Icon(Icons.collections_bookmark_outlined, size: 18),
+                      label: const Text('Полки'),
+                      onPressed: () => manageShelves(context, widget.library)),
                   ]),
                 ),
                 const SizedBox(height: 16),
@@ -931,6 +967,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                     child: MangaTile(
                       book: item.toUnified(),
                       saved: item,
+                      unread: item.unreadChapters,
                       onTap: () => _open(item.toUnified())),
                   )).toList(),
                 )),
