@@ -111,6 +111,9 @@ void main() {
       await tester.scrollUntilVisible(find.text(label), 100,
         scrollable: find.descendant(of: find.byType(BottomSheet),
           matching: find.byType(Scrollable)).first);
+      // Lazily built past the viewport edge; bring it fully on screen.
+      await tester.ensureVisible(find.text(label));
+      await tester.pumpAndSettle();
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }
