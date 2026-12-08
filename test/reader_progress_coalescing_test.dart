@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -186,6 +187,7 @@ void main() {
     firstList.itemScrollController!.jumpTo(index: 2);
     await tick(tester);
     await tester.tapAt(const Offset(200, 400));
+    await tester.pump(kDoubleTapTimeout); // a single tap waits out double-tap zoom
     await tester.pump();
     await tester.tap(find.byTooltip('Следующая глава'));
     await tester.pumpAndSettle();
@@ -195,6 +197,7 @@ void main() {
     tester.widget<ScrollablePositionedList>(list).itemScrollController!.jumpTo(index: 3);
     await tick(tester);
     await tester.tapAt(const Offset(200, 400));
+    await tester.pump(kDoubleTapTimeout); // a single tap waits out double-tap zoom
     await tester.pump();
     await tester.tap(find.byTooltip('Предыдущая глава'));
     await tester.pumpAndSettle();

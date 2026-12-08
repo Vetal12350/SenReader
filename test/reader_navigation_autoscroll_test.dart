@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -32,6 +33,7 @@ class _LongWebtoonSource implements MangaSource {
 
 Future<void> _openControls(WidgetTester tester) async {
   await tester.tapAt(const Offset(160, 350));
+  await tester.pump(kDoubleTapTimeout); // a single tap waits out double-tap zoom
   await tester.pumpAndSettle();
 }
 
