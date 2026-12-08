@@ -158,14 +158,15 @@ void main() {
     final row = find.widgetWithText(ListTile, displayChapterName(source.chapters[1].name));
     await tester.scrollUntilVisible(row, 220, scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: row, matching: find.byType(IconButton)));
+    // The eye is the first button; the second downloads the chapter.
+    await tester.tap(find.descendant(of: row, matching: find.byType(IconButton)).first);
     await tester.pumpAndSettle();
     expect(find.byType(ReaderPage), findsNothing);
     expect(library.isChapterRead(source.book, source.chapters[1], source.key), true);
     expect(library.isChapterRead(source.book, source.chapters[2], source.key), true);
     expect(library.isChapterRead(source.book, source.chapters[0], source.key), false);
     expect(find.descendant(of: row, matching: find.byIcon(Icons.visibility_outlined)), findsOneWidget);
-    await tester.tap(find.descendant(of: row, matching: find.byType(IconButton)));
+    await tester.tap(find.descendant(of: row, matching: find.byType(IconButton)).first);
     await tester.pumpAndSettle();
     expect(library.isChapterRead(source.book, source.chapters[1], source.key), false);
     expect(library.isChapterRead(source.book, source.chapters[2], source.key), true);

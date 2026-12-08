@@ -28,7 +28,7 @@ class CachedPageImage extends ImageProvider<CachedPageImage> {
   Future<ui.Codec> _load(ImageDecoderCallback decode) async {
     // A cached page goes from file to decoder natively: no multi-MB copy in
     // the Dart heap, so no GC pauses on the main thread between frames.
-    final file = await (cache ?? PageDiskCache.instance).cached(page.url);
+    final file = await (cache ?? PageDiskCache.instance).fileFor(page);
     if (file != null) {
       try {
         return await decode(await ui.ImmutableBuffer.fromFilePath(file.path));
@@ -42,7 +42,7 @@ class CachedPageImage extends ImageProvider<CachedPageImage> {
   @visibleForTesting
   Future<Uint8List> loadBytes() async {
     final store = cache ?? PageDiskCache.instance;
-    final file = await store.cached(page.url);
+    final file = await store.fileFor(page);
     if (file != null) {
       try {
         final bytes = await file.readAsBytes();

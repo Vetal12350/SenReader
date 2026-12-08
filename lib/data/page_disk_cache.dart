@@ -73,9 +73,13 @@ class PageDiskCache {
     }
   }
 
-  /// Pixel size of a cached page from its header (no decode), or null.
-  Future<(int, int)?> dimensions(String url) async {
-    final file = await cached(url);
+  /// The page's downloaded (offline) file, else its cached file, or null.
+  Future<File?> fileFor(PageImage page) async =>
+      page.file != null ? File(page.file!) : cached(page.url);
+
+  /// Pixel size of a downloaded or cached page from its header (no decode).
+  Future<(int, int)?> dimensions(PageImage page) async {
+    final file = await fileFor(page);
     if (file == null) return null;
     RandomAccessFile? handle;
     try {
@@ -109,7 +113,7 @@ class PageDiskCache {
     if (pages.isEmpty || _disabled) return _queue;
     final start = from.clamp(0, pages.length - 1).toInt();
     final ordered = [...pages.sublist(start), ...pages.sublist(0, start)]
-        .where((page) => _queued.add(page.url)).toList();
+        .where((page) => page.file == null && _queued.add(page.url)).toList();
     if (ordered.isEmpty) return _queue;
     final jobs = [for (final page in ordered)
       <String, Object>{'url': page.url, 'name': nameFor(page.url),

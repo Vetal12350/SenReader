@@ -8,6 +8,7 @@ import '../core/title_matching.dart';
 import '../core/title_metadata.dart';
 import '../data/similar_titles.dart';
 import '../data/chapter_alert_controller.dart';
+import '../data/chapter_downloads.dart';
 import 'chapter_alert_offer.dart';
 import 'reader_page.dart';
 import 'widgets.dart';
@@ -38,6 +39,10 @@ class _DetailPageState extends State<DetailPage> {
   final List<String> _warnings = [];
   int _request = 0;
   Future<void>? _firstLoad;
+  /// The source is unreachable and the list shows only downloaded chapters.
+  bool _offline = false;
+  ChapterDownloads get _downloads => ChapterDownloads.instance;
+  String get _mangaId => book.entries[selected]?.id ?? '';
   late final ChapterAlertController alerts = widget.alerts ?? ChapterAlertController();
   @override void initState() {
     super.initState();
@@ -45,6 +50,7 @@ class _DetailPageState extends State<DetailPage> {
     book = UnifiedManga(title: saved?.title ?? widget.book.title,
       entries: {...widget.book.entries, ...?saved?.entries});
     selected = saved?.preferredSource ?? SavedBook.chooseSource(book.entries);
+    unawaited(_downloads.ready());
     _firstLoad = _load();
     // Do not launch two other-source searches on every reopen of a saved title.
     if (saved == null || saved.lastChapter.isEmpty || saved.entries.length < 2) {
@@ -149,7 +155,7 @@ class _DetailPageState extends State<DetailPage> {
       _recoveryTimer?.cancel();
       _automaticRetries = 0;
       _loadedDetailSource = sourceKey;
-      setState(() { loading = false; detail = next; });
+      setState(() { loading = false; detail = next; _offline = false; });
       // Preserve source-backed score on previously saved cards. Serialize
       // these metadata writes so they cannot overwrite reading progress.
       unawaited(() async {
@@ -182,6 +188,23 @@ class _DetailPageState extends State<DetailPage> {
         _recoveryTimer = Timer(Duration(seconds: 15 * _automaticRetries), () {
           if (mounted && selected == sourceKey) unawaited(_load());
         });
+      }
+      final entry = book.entries[sourceKey];
+      if (!unsupported && detail == null && entry != null) {
+        await _downloads.ready();
+        if (!mounted || request != _request) return;
+        final offline = _downloads.chapters(sourceKey, entry.id);
+        if (offline.isNotEmpty) {
+          setState(() {
+            loading = false;
+            error = null;
+            _offline = true;
+            // Keeps the list on screen while an automatic retry runs.
+            _loadedDetailSource = sourceKey;
+            detail = MangaDetail(entry: entry, chapters: offline);
+          });
+          return;
+        }
       }
       setState(() {
         // Show a spinner only before the first successful chapter list.
@@ -317,8 +340,19 @@ class _DetailPageState extends State<DetailPage> {
           }
         }
       }
+      // Offline the resume chapter may not be downloaded: offer the first
+      // unread downloaded one as «Читать», never as «Продолжить».
+      final offlineMiss = _offline && target == null;
+      if (offlineMiss) {
+        for (final chapter in detail!.chapters.reversed) {
+          if (!widget.library.isChapterRead(book, chapter, selected)) {
+            target = chapter;
+            break;
+          }
+        }
+      }
       target ??= _startChapter();
-      final isResume = saved != null && saved.lastChapter.isNotEmpty &&
+      final isResume = !offlineMiss && saved != null && saved.lastChapter.isNotEmpty &&
           saved.lastSource == selected;
       final chapterNumber = target == null ? null
           : RegExp(r'Глава\s+([^\s:(]+)').firstMatch(target.name)?.group(1);
@@ -344,10 +378,111 @@ class _DetailPageState extends State<DetailPage> {
     _ => role,
   };
 
+  /// Unread chapters after the last read one, oldest first.
+  List<Chapter> _unreadAhead() {
+    final oldestFirst = detail!.chapters.reversed.toList();
+    final lastRead = oldestFirst.lastIndexWhere(
+      (chapter) => widget.library.isChapterRead(book, chapter, selected));
+    return [for (final chapter in oldestFirst.skip(lastRead + 1))
+      if (_downloads.status(selected, _mangaId, chapter.id) != DownloadStatus.complete) chapter];
+  }
+
+  void _download(List<Chapter> chapters) {
+    final source = widget.repository.sources[selected];
+    if (source == null || chapters.isEmpty) return;
+    _downloads.enqueue(source, _mangaId, chapters);
+  }
+
+  Future<bool> _confirm(String title, String text, String action) async =>
+    await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+      title: Text(title), content: Text(text),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(action)),
+      ])) == true;
+
+  Widget _downloadButton(Chapter chapter) {
+    final status = _downloads.status(selected, _mangaId, chapter.id);
+    return switch (status) {
+      DownloadStatus.queued || DownloadStatus.downloading => Padding(
+        padding: const EdgeInsets.all(12),
+        child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(
+          strokeWidth: 2, value: status == DownloadStatus.queued ? 0 : null))),
+      DownloadStatus.complete => IconButton(
+        tooltip: 'Скачана: удалить с устройства',
+        icon: Icon(Icons.download_done_rounded,
+          color: Theme.of(context).colorScheme.primary),
+        onPressed: () async {
+          if (await _confirm('Удалить скачанную главу?',
+              '${displayChapterName(chapter.name)} останется доступной онлайн. '
+              'Отметки и позиция чтения не изменятся.', 'Удалить')) {
+            await _downloads.delete(selected, _mangaId, chapter.id);
+          }
+        }),
+      DownloadStatus.partial => IconButton(
+        tooltip: 'Скачана не полностью: докачать',
+        icon: Icon(Icons.error_outline, color: Theme.of(context).colorScheme.error),
+        onPressed: () => _download([chapter])),
+      null => IconButton(tooltip: 'Скачать для чтения без сети',
+        icon: const Icon(Icons.download_outlined),
+        onPressed: () => _download([chapter])),
+    };
+  }
+
+  Widget _downloadsBar() => AnimatedBuilder(
+    animation: Listenable.merge([widget.library, _downloads]),
+    builder: (context, _) {
+      final saved = _downloads.chapters(selected, _mangaId).length;
+      final bytes = _downloads.bytesFor(selected, _mangaId);
+      final muted = TextStyle(fontSize: 12,
+        color: Theme.of(context).colorScheme.onSurfaceVariant);
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (_offline) Text('Нет связи с источником: показаны скачанные главы.', style: muted),
+        if (_downloads.errorFor(selected, _mangaId) != null)
+          Text(_downloads.errorFor(selected, _mangaId)!, style: TextStyle(fontSize: 12,
+            color: Theme.of(context).colorScheme.error)),
+        Row(children: [
+          Expanded(child: Text(saved == 0 ? 'Скачанных глав нет'
+              : 'Скачано: $saved · ${ChapterDownloads.formatBytes(bytes)}', style: muted)),
+          PopupMenuButton<String>(
+            key: const Key('chapter-downloads-menu'),
+            tooltip: 'Скачать главы',
+            icon: const Icon(Icons.download_for_offline_outlined),
+            onSelected: (value) async {
+              final ahead = _unreadAhead();
+              if (ahead.isEmpty && value != 'delete') {
+                ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+                  content: Text('Все непрочитанные главы уже скачаны')));
+                return;
+              }
+              if (value == 'next') _download(ahead.take(10).toList());
+              if (value == 'all' && await _confirm(
+                  'Скачать ${ahead.length} глав?',
+                  'Главы займут место на устройстве. '
+                  'Скачивание идёт, пока приложение открыто.', 'Скачать')) {
+                _download(ahead);
+              }
+              if (value == 'delete' && await _confirm('Удалить скачанные главы?',
+                  'Будет освобождено ${ChapterDownloads.formatBytes(bytes)}. '
+                  'Отметки и позиция чтения не изменятся.', 'Удалить')) {
+                await _downloads.deleteTitle(selected, _mangaId);
+              }
+            },
+            itemBuilder: (context) => [
+              const PopupMenuItem(value: 'next', child: Text('Скачать 10 следующих непрочитанных')),
+              const PopupMenuItem(value: 'all', child: Text('Скачать все непрочитанные')),
+              if (saved > 0 || bytes > 0)
+                const PopupMenuItem(value: 'delete', child: Text('Удалить скачанные главы')),
+            ],
+          ),
+        ]),
+      ]);
+    });
+
   /// Build only visible chapter rows, even for thousands of chapters.
   Widget _chapterTile(Chapter chapter) {
     return AnimatedBuilder(
-                animation: widget.library,
+                animation: Listenable.merge([widget.library, _downloads]),
                 builder: (context, _) {
                   final read = widget.library.isChapterRead(book, chapter, selected);
                   return ListTile(
@@ -379,7 +514,7 @@ class _DetailPageState extends State<DetailPage> {
                             color: Theme.of(context).colorScheme.onSurfaceVariant)),
                         const SizedBox(width: 6),
                       ],
-                      const Icon(Icons.chevron_right),
+                      _downloadButton(chapter),
                     ]),
                     onTap: () => _openChapter(chapter),
                   );
@@ -587,6 +722,7 @@ class _DetailPageState extends State<DetailPage> {
           const SizedBox(height: 12),
           if (detail!.chapters.isEmpty)
             Text('Глав нет или они недоступны. Попробуй другой источник.', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+          if (detail!.chapters.isNotEmpty) _downloadsBar(),
           Align(alignment: Alignment.centerRight, child: IconButton(
             tooltip: newestFirst ? 'Сначала старые' : 'Сначала новые',
             onPressed: () => setState(() => newestFirst = !newestFirst),
