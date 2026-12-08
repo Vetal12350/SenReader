@@ -75,6 +75,7 @@ if not package:
     raise SystemExit('Generated MainActivity.kt has no package line')
 activity.write_text(package.group(0) + '''
 
+import android.view.View
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -93,6 +94,12 @@ class MainActivity : FlutterActivity() {
                 if (call.arguments == true) window.addFlags(flag) else window.clearFlags(flag)
                 result.success(null)
             }
+    }
+    // In touch mode Android gives no view initial focus, and key events
+    // (the reader's volume-key paging) only reach a focused FlutterView.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) findViewById<View>(FLUTTER_VIEW_ID)?.requestFocus()
     }
 }
 ''', encoding='utf-8')
