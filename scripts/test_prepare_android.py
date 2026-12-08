@@ -73,6 +73,8 @@ android {
         kotlin = activity.read_text(encoding="utf-8")
         assert kotlin.startswith("package app.senreader.senreader\n")
         assert '"senreader/screen"' in kotlin and "FLAG_KEEP_SCREEN_ON" in kotlin
+        # Volume keys reach Flutter only with a focused FlutterView.
+        assert "findViewById<View>(FLUTTER_VIEW_ID)?.requestFocus()" in kotlin
         result = gradle.read_text(encoding="utf-8")
         assert "compileSdk = 36" in result
         assert "isCoreLibraryDesugaringEnabled = true" in result
