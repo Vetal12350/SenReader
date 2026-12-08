@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -188,6 +189,7 @@ void main() {
     expect(find.byType(AppBar), findsNothing);
     expect(find.byTooltip('Список глав'), findsNothing);
     await tester.tapAt(const Offset(160, 350));
+    await tester.pump(kDoubleTapTimeout); // a single tap waits out double-tap zoom
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, displayChapterName(source.chapters[1].name)), findsOneWidget);
     expect(find.byTooltip('Список глав'), findsOneWidget);
@@ -199,6 +201,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AppBar), findsNothing);
     await tester.tapAt(const Offset(160, 350));
+    await tester.pump(kDoubleTapTimeout); // a single tap waits out double-tap zoom
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, displayChapterName(source.chapters[0].name)), findsOneWidget);
     expect(find.byTooltip('Предыдущая глава'), findsOneWidget);
@@ -223,6 +226,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithIcon(IconButton, Icons.visibility_off_outlined), findsNothing);
     await tester.tapAt(const Offset(400, 300));
+    await tester.pump(kDoubleTapTimeout); // a single tap waits out double-tap zoom
     await tester.pumpAndSettle();
     // The chapter has an open eye immediately when the reader opens.
     expect(library.isChapterRead(source.book, source.chapters[1], source.key), true);

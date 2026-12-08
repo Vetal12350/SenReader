@@ -20,6 +20,7 @@ import '../data/image_header.dart';
 import 'detail_page.dart';
 import 'reader_prefetch_policy.dart';
 import 'reader_frame_metrics.dart';
+import 'reader_comfort.dart';
 
 /// Raises the bitmap cache while any reader is open; restores it afterwards.
 /// Memory pressure gives the memory back immediately.
@@ -323,6 +324,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   bool _fitHeight = false;
   bool _lightTheme = false;
   double _brightness = 100;
+  double _warmth = 0;
+  bool _grayscale = false;
+  bool _volumeKeys = false;
+  bool _keepScreenOn = true;
+  bool _holdingScreen = false;
   double _autoScrollSeconds = 5;
   bool _autoScrolling = false;
   int _autoScrollRun = 0;
@@ -338,7 +344,41 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _lightTheme = prefs.getBool('senreader.reader.light_theme') ?? false;
       _brightness = (prefs.getDouble('senreader.reader.brightness') ?? 100).clamp(30.0, 100.0).toDouble();
       _autoScrollSeconds = (prefs.getDouble('senreader.reader.autoscroll') ?? 5).clamp(1.0, 12.0).toDouble();
+      _warmth = (prefs.getDouble('senreader.reader.warmth') ?? 0).clamp(0.0, 100.0).toDouble();
+      _grayscale = prefs.getBool('senreader.reader.grayscale') ?? false;
+      _volumeKeys = prefs.getBool('senreader.reader.volume_keys') ?? false;
+      _keepScreenOn = prefs.getBool('senreader.reader.keep_screen_on') ?? true;
     });
+    _syncScreenAwake();
+  }
+
+  void _syncScreenAwake() {
+    final want = _keepScreenOn;
+    if (want == _holdingScreen) return;
+    _holdingScreen = want;
+    want ? ReaderScreenAwake.hold() : ReaderScreenAwake.release();
+  }
+
+  /// Volume keys page only while this reader is the visible route; otherwise
+  /// (setting off, sheet or another page on top) the system changes volume.
+  bool _onHardwareKey(KeyEvent event) {
+    final step = readerVolumeKeyStep(event.logicalKey);
+    if (step == null || !_volumeKeys || !mounted ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return false;
+    }
+    // Repeats and key-ups are consumed too, so the volume never moves.
+    if (event is KeyDownEvent) _scrollScreen(step);
+    return true;
+  }
+
+  void _scrollScreen(int direction) {
+    _stopAutoScroll();
+    if (!_itemScroll.isAttached || _segments.isEmpty) return;
+    unawaited(_scrollOffset.animateScroll(
+      offset: direction * MediaQuery.sizeOf(context).height * 0.9,
+      duration: const Duration(milliseconds: 250), curve: Curves.easeOut,
+    ).catchError((Object _) {}));
   }
 
   Future<void> _setReaderPref(String key, Object value) async {
@@ -372,6 +412,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _positions.itemPositions.addListener(_onVisiblePages);
     ReaderActivity.enter();
     _readerImageBudget.enter();
+    _syncScreenAwake();
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
   }
 
   @override
@@ -1122,6 +1164,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _visiblePage.dispose();
     ReaderActivity.leave();
     _readerImageBudget.leave();
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
+    if (_holdingScreen) ReaderScreenAwake.release();
     super.dispose();
   }
 
@@ -1410,6 +1454,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   unawaited(SystemChrome.setEnabledSystemUIMode(
                     v ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge));
                 }),
+              SwitchListTile(title: const Text('Листать кнопками громкости'),
+                value: _volumeKeys, onChanged: (v) => update(
+                  () => _volumeKeys = v, 'volume_keys', v)),
+              SwitchListTile(title: const Text('Не гасить экран'),
+                value: _keepScreenOn, onChanged: (v) {
+                  update(() => _keepScreenOn = v, 'keep_screen_on', v);
+                  _syncScreenAwake();
+                }),
               const ListTile(title: Text('Тема')),
               SegmentedButton<bool>(segments: const [
                 ButtonSegment(value: false, label: Text('Тёмная')),
@@ -1428,6 +1480,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   _brightness.round().toString() + '%')),
               Slider(min: 30, max: 100, divisions: 14, value: _brightness,
                 onChanged: (v) => update(() => _brightness = v, 'brightness', v)),
+              ListTile(title: Text('Ночной оттенок: ${_warmth.round()}%')),
+              Slider(min: 0, max: 100, divisions: 20, value: _warmth,
+                onChanged: (v) => update(() => _warmth = v, 'warmth', v)),
+              SwitchListTile(title: const Text('Оттенки серого'),
+                value: _grayscale, onChanged: (v) => update(
+                  () => _grayscale = v, 'grayscale', v)),
               ListTile(title: Text('Скорость автопрокрутки: ' +
                   _autoScrollSeconds.round().toString() + ' сек./экран')),
               Slider(min: 1, max: 12, divisions: 11, value: _autoScrollSeconds,
@@ -1555,7 +1613,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   label: const Text('Повторить загрузку')),
               ])));
           }
-          return NotificationListener<ScrollNotification>(
+          return ReaderZoom(child: NotificationListener<ScrollNotification>(
             onNotification: (notice) {
               if (notice is ScrollStartNotification) {
                 traceReaderInput(notice.dragDetails == null
@@ -1706,17 +1764,16 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                 onLoaded: () => _registerLoadedPage(item),
                 onRefreshLinks: () => _refreshChapterImages(item.chapter),
               )));
-              // No extra saveLayer/color processing at the default 100%
-              // brightness: a long webtoon can contain dozens of images.
-              if (_brightness >= 100) return pageWidget;
+              // No extra saveLayer/color processing with default colours:
+              // a long webtoon can contain dozens of images. Otherwise one
+              // matrix filter covers brightness, night tint and grayscale.
+              final colors = readerColorMatrix(brightness: _brightness,
+                warmth: _warmth, grayscale: _grayscale);
+              if (colors == null) return pageWidget;
               return ColorFiltered(
-                colorFilter: ColorFilter.mode(
-                  Colors.black.withValues(alpha: (100 - _brightness) / 100),
-                  BlendMode.srcATop),
-                child: pageWidget,
-              );
+                colorFilter: ColorFilter.matrix(colors), child: pageWidget);
             },
-          )));
+          ))));
         },
       ),
         )); })),
