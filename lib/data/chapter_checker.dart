@@ -75,7 +75,10 @@ class ChapterChecker {
   static bool _trustedLink(SavedBook saved, String source) {
     final entry = saved.entries[source];
     return entry != null && (source == saved.preferredSource ||
-        normalizedTitle(entry.title) == normalizedTitle(saved.title));
+        normalizedTitle(entry.title) == normalizedTitle(saved.title) ||
+        // Read there: the user's own link (e.g. a merged duplicate whose
+        // translation has another name), not a guessed one.
+        saved.readChapterKeys.any((key) => key.startsWith('$source|')));
   }
 
   static bool _seenAtSource(SavedBook saved, String source, String key) =>
