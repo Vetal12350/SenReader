@@ -509,6 +509,44 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     return pages;
   }
 
+  /// Other sources of this book the reader can open the chapter from.
+  List<String> get _otherSources => [
+    for (final key in widget.book.entries.keys)
+      if (key != widget.sourceKey && widget.repository.sources.containsKey(key)) key,
+  ];
+
+  /// The same chapter from another source of the book (a source may close a
+  /// title it still lists). Makes that source the book's active one.
+  Future<void> _openInSource(String key) async {
+    final source = widget.repository.sources[key]!;
+    final want = canonicalChapterKey(_activeChapter);
+    // Volumes may be numbered on one source only: fall back to the chapter.
+    String? number(String? key) => key?.substring(key.indexOf(':c') + 1);
+    void say(String text) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    }
+    try {
+      final detail = await source.detail(widget.book.entries[key]!);
+      final keys = {for (final c in detail.chapters) c: canonicalChapterKey(c)};
+      final chapter = keys.entries.where((e) => want != null && e.value == want)
+          .firstOrNull?.key ??
+        keys.entries.where((e) => want != null && number(e.value) == number(want))
+          .firstOrNull?.key;
+      if (!mounted || !_sessionActive) return;
+      if (chapter == null) return say('В ${source.name} этой главы нет');
+      if (widget.library.has(widget.book)) {
+        await widget.library.setPreferredSource(widget.book, key,
+          expectedProfile: _readerProfile);
+      }
+      if (!mounted || !_sessionActive) return;
+      await Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => ReaderPage(
+        book: widget.book, chapter: chapter, sourceKey: key,
+        repository: widget.repository, library: widget.library, chapters: detail.chapters)));
+    } catch (_) {
+      say('Не удалось открыть главу в ${source.name}');
+    }
+  }
+
   void _retryInitialChapter() {
     if (!mounted) return;
     _stopAutoScroll();
@@ -1801,6 +1839,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   icon: const Icon(Icons.refresh),
                   label: const Text('Повторить загрузку'),
                 ),
+                for (final key in _otherSources)
+                  TextButton.icon(
+                    onPressed: () => _openInSource(key),
+                    icon: const Icon(Icons.swap_horiz),
+                    label: Text('Открыть в ${widget.repository.sources[key]!.name}'),
+                  ),
               ])));
           }
           final pages = snapshot.data ?? [];

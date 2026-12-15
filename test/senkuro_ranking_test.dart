@@ -6,7 +6,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:senreader/core/models.dart';
 import 'package:senreader/core/source.dart';
+import 'package:senreader/data/page_load_retry.dart';
 import 'package:senreader/data/senkuro_source.dart';
+import 'package:senreader/data/unavailable_chapters.dart';
 
 // Synthetic fixtures for the existing query contract; no live API requests.
 const _entry = MangaEntry(source: 'senkuro', id: 'sample', title: 'Example');
@@ -307,6 +309,17 @@ void main() {
       'https://cdn.example/1', 'https://cdn.example/2', 'https://cdn.example/3',
     ]);
     expect(pages.first.headers, {'Referer': 'https://senkuro.com/'});
+  });
+
+  test('a chapter Senkuro lists but does not serve is "not public", not malformed', () async {
+    // Live 2026-12: every chapter of a closed title answers mangaChapter: null.
+    final source = SenkuroSource(client: MockClient((_) async =>
+        _response({'data': {'mangaChapter': null}})));
+    final error = await source.pages(_chapter).then<Object?>((_) => null,
+        onError: (Object e) => e);
+    expect(error, isA<SourceException>());
+    expect(UnavailableChapters.isPersistent(error!), isTrue);
+    expect(shouldRetryPageLoad(error), isFalse);
   });
 
   test('detail without branches retains a safe existing cover', () async {

@@ -455,6 +455,50 @@ void main() {
     expect(library.items.single.seenChapterKeys, isNot(contains('v0:c2')));
   });
 
+  test('a merged source under another title is scanned once the user read there', () async {
+    // «Логин Мурим» (Senkuro) and «Система Мурим» (ReadManga): one series,
+    // two translated names, joined by the user's «Объединить с дублем».
+    final senkuro = FakeSource('senkuro')
+      ..chapters = [const Chapter(id: 's253', name: 'Глава 253')];
+    final readmanga = FakeSource('readmanga')
+      ..chapters = [const Chapter(id: 'r253', name: 'Глава 253')];
+    final library = LibraryStore();
+    await library.load();
+    final keep = UnifiedManga(title: 'Логин Мурим', entries: {
+      'senkuro': const MangaEntry(source: 'senkuro', id: '1', title: 'Логин Мурим')});
+    final absorb = UnifiedManga(title: 'Система Мурим', entries: {
+      'readmanga': const MangaEntry(source: 'readmanga', id: '1', title: 'Система Мурим')});
+    await library.setStatus(keep, 'reading');
+    await library.setStatus(absorb, 'reading');
+    await library.markRead(absorb, readmanga.chapters.single, 'readmanga');
+    expect(await library.mergeBooks(keep: keep, absorb: absorb), isTrue);
+    final checker = ChapterChecker(repository: CatalogRepository(sources: {
+      'senkuro': senkuro, 'readmanga': readmanga,
+    }), library: library);
+    await checker.check();
+    readmanga.chapters = [const Chapter(id: 'r254', name: 'Глава 254'),
+      ...readmanga.chapters];
+    final found = (await checker.check()).discoveries;
+    expect(found.map((d) => (d.sourceKey, d.canonicalKey)), [('readmanga', 'v0:c254')]);
+  });
+
+  test('a linked different-title source nobody read on stays unscanned', () async {
+    final senkuro = FakeSource('senkuro')
+      ..chapters = [const Chapter(id: 's1', name: 'Глава 1')];
+    final stranger = FakeSource('readmanga')
+      ..chapters = [const Chapter(id: 'r1', name: 'Глава 1')];
+    final library = LibraryStore();
+    await library.load();
+    await library.setStatus(UnifiedManga(title: 'Example', entries: {
+      'senkuro': const MangaEntry(source: 'senkuro', id: '1', title: 'Example'),
+      'readmanga': const MangaEntry(source: 'readmanga', id: '1', title: 'Unrelated'),
+    }), 'reading');
+    await ChapterChecker(repository: CatalogRepository(sources: {
+      'senkuro': senkuro, 'readmanga': stranger,
+    }), library: library).check();
+    expect(stranger.detailCalls, 0);
+  });
+
   test('ambiguous different-title sources are never silently joined', () async {
     final source = FakeSource('senkuro')
       ..chapters = [const Chapter(id: '1', name: 'Глава 1')];

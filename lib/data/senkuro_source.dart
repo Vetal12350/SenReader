@@ -636,6 +636,10 @@ query fetchMangaChapter($slug: String!, $cdnQuality: String) {
   @override Future<List<PageImage>> pages(Chapter chapter) async {
     final data = await _gql('fetchMangaChapter', _pagesQuery, {'slug': chapter.id, 'cdnQuality': 'auto'});
     final m = data['mangaChapter'];
+    // Listed but not served (a title closed on Senkuro): every chapter is null.
+    if (data.containsKey('mangaChapter') && m == null) {
+      throw SourceException('Senkuro: главы нет в публичном доступе (закрыта или удалена).');
+    }
     if (m is! Map) throw _invalidResponse();
     final pages = _list(m['pages']);
     final sorted = pages.whereType<Map>().toList()
